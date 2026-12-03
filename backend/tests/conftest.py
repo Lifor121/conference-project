@@ -42,4 +42,5 @@ async def clean_rooms():
 
     yield
 
+    # сбрасываем пул между тестами: у каждого свой event loop в pytest-asyncio
     await engine.dispose()

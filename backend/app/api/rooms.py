@@ -1,5 +1,3 @@
-import uuid
-
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,7 +11,7 @@ router = APIRouter(prefix="/api/rooms", tags=["rooms"])
 
 @router.post("", response_model=RoomRead, status_code=status.HTTP_201_CREATED)
 async def create_room(payload: RoomCreate, session: AsyncSession = Depends(get_session)):
-    room = Room(id=str(uuid.uuid4()), name=payload.name)
+    room = Room(name=payload.name)
     session.add(room)
     await session.commit()
     await session.refresh(room)
