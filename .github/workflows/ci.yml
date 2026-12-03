@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v5
         with: { node-version: "20" }
-      - run: cd media-server && npm install
+      - run: cd media-server && npm ci
       - run: cd media-server && npm run lint
 
   frontend:
@@ -31,5 +31,5 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v5
         with: { node-version: "20" }
-      - run: cd frontend && npm install
+      - run: cd frontend && npm ci
       - run: cd frontend && npm run ci

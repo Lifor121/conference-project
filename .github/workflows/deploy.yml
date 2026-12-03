@@ -19,7 +19,7 @@ jobs:
       - name: Сборка статики фронтенда
         uses: actions/setup-node@v5
         with: { node-version: "20" }
-      - run: cd frontend && npm install --ignore-scripts && npm run build
+      - run: cd frontend && npm ci && npm run build
 
       - name: Подготовка файлов для переноса
         run: |
