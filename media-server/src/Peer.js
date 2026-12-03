@@ -3,7 +3,7 @@ const crypto = require('node:crypto');
 class Peer {
   // Стабильный peerId с клиента позволяет опознать вернувшегося участника после обрыва
   constructor({ socket, id }) {
-    this.id = id ?? crypto.randomUUID();
+    this.id = id || crypto.randomUUID();
     this.socket = socket;
     this.room = null;
     this.displayName = null;
@@ -13,6 +13,7 @@ class Peer {
     this.consumers = new Map();  // consumerId  -> Consumer
     this.closed = false;
     this.detached = false;
+    this.detachNotified = false;
     this.detachTimer = null;
     this.detachNotifyTimer = null;
     // true, если сессию забрал новый сокет с тем же peerId (старый не должен чистить комнату)
@@ -33,6 +34,7 @@ class Peer {
     clearTimeout(this.detachNotifyTimer);
     this.detachNotifyTimer = null;
     this.detached = false;
+    this.detachNotified = false;
     // joined/room сбрасываем: после close обработчики сокета и signaling
     // не должны ни чистить этого пира повторно, ни принимать его запросы
     this.joined = false;

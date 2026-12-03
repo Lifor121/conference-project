@@ -3,14 +3,28 @@ const { Room } = require('./Room');
 
 const rooms = new Map();
 
+function getRoom(roomId) {
+  const room = rooms.get(roomId);
+  return room && !room.closed ? room : null;
+}
+
 async function getOrCreateRoom(roomId, workerPool) {
   let room = rooms.get(roomId);
   if (!room || room.closed) {
     rooms.delete(roomId);
     room = new Room({ roomId, worker: workerPool.next(), maxPeers: config.app.maxPeersPerRoom });
-    room.onClosed = () => rooms.delete(room.id);
+    room.onClosed = () => {
+      if (rooms.get(roomId) === room) rooms.delete(roomId);
+    };
     rooms.set(roomId, room);
-    await room.init();
+    try {
+      await room.init();
+    } catch (err) {
+      // не оставляем неинициализированную комнату в карте при сбое createRouter
+      if (rooms.get(roomId) === room) rooms.delete(roomId);
+      room.close();
+      throw err;
+    }
     room.scheduleClose(); // если никто не завершит join — закрываем пустую комнату по таймауту
   } else {
     // параллельный join может прийти, пока init() первого ещё не завершился —
@@ -28,4 +42,4 @@ function checkAllRoomsMediaHealth() {
   for (const room of rooms.values()) room.checkMediaHealth();
 }
 
-module.exports = { getOrCreateRoom, roomStats, checkAllRoomsMediaHealth };
+module.exports = { getOrCreateRoom, getRoom, roomStats, checkAllRoomsMediaHealth };

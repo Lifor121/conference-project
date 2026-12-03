@@ -16,13 +16,23 @@ class Room {
 
   // роутер создаётся один раз; повторные вызовы ждут тот же промис
   async init() {
+    if (this.closed) throw new Error('Room closed');
     if (!this._routerPromise) {
       this._routerPromise = this.worker
         .createRouter({ mediaCodecs })
         .then((router) => {
+          if (this.closed) {
+            router.close();
+            throw new Error('Room closed');
+          }
           this.router = router;
           console.log(`[room ${this.id}] router создан (worker pid=${this.worker.pid})`);
           return router;
+        })
+        .catch((err) => {
+          // сбрасываем промис при ошибке, чтобы не кэшировать отклонённый init
+          this._routerPromise = null;
+          throw err;
         });
     }
     return this._routerPromise;
@@ -95,11 +105,14 @@ class Room {
     this.peers.set(peer.id, peer);
     peer.room = this;
 
-    // наблюдатели могли увидеть peerDetached (возвращение затянулось) —
-    // снимаем бейдж «переподключается…» с его плитки
-    for (const other of this.peers.values()) {
-      if (other.id !== peer.id) other.send('peerResumed', { peerId: peer.id });
+    // peerResumed шлём только если наблюдатели успели получить peerDetached
+    if (existing.detachNotified) {
+      for (const other of this.peers.values()) {
+        if (other.id !== peer.id) other.send('peerResumed', { peerId: peer.id });
+      }
     }
+    existing.detached = false;
+    existing.detachNotified = false;
 
     // старый сокет мог ещё выглядеть живым (сеть клиента умерла раньше,
     // чем сервер это заметил) — закрываем с кодом 4000
@@ -124,6 +137,7 @@ class Room {
       return;
     }
     peer.detached = true;
+    peer.detachNotified = false;
     clearTimeout(peer.detachTimer);
     peer.detachTimer = setTimeout(() => {
       if (this.closed || this.peers.get(peer.id) !== peer) return;
@@ -134,6 +148,7 @@ class Room {
     clearTimeout(peer.detachNotifyTimer);
     peer.detachNotifyTimer = setTimeout(() => {
       if (this.closed || this.peers.get(peer.id) !== peer || !peer.detached) return;
+      peer.detachNotified = true;
       for (const other of this.peers.values()) {
         if (other.id !== peer.id) other.send('peerDetached', { peerId: peer.id });
       }
@@ -193,14 +208,18 @@ class Room {
   }
 
   scheduleClose() {
+    if (this.closed || this.peers.size > 0) return;
     clearTimeout(this._closeTimer);
-    this._closeTimer = setTimeout(() => this.close(), config.app.roomCloseDelayMs);
+    this._closeTimer = setTimeout(() => {
+      if (!this.closed && this.peers.size === 0) this.close();
+    }, config.app.roomCloseDelayMs);
   }
 
   close() {
     if (this.closed) return;
     this.closed = true;
     clearTimeout(this._closeTimer);
+    this._closeTimer = null;
     for (const peer of this.peers.values()) peer.close();
     this.peers.clear();
     if (this.router) this.router.close();
