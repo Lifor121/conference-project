@@ -48,7 +48,7 @@ function turnIceServers(peer) {
   if (process.env.STUN_URL) servers.push({ urls: process.env.STUN_URL });
 
   const turnUrl = process.env.TURN_URL;
-  const secret = process.env.TURN_STATIC_AUTH_SECRET || process.env.TURN_CREDENTIAL;
+  const secret = process.env.TURN_STATIC_AUTH_SECRET;
   if (turnUrl && secret) {
     const expiry = Math.floor(Date.now() / 1000) + config.app.turnCredTtlSec;
     const username = `${expiry}:${peer?.id ?? 'anonymous'}`;

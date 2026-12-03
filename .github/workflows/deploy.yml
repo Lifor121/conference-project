@@ -26,7 +26,6 @@ jobs:
           mkdir -p bundle
           cp docker-compose.prod.yml bundle/
           cp nginx/nginx.prod.conf bundle/
-          cp coturn/turnserver.conf bundle/
           cp -r frontend/dist bundle/frontend-dist
 
       - name: Загрузка на VPS

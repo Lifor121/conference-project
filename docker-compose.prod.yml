@@ -31,8 +31,8 @@ services:
     command:
       - --listening-port=3478
       - --external-ip=${MEDIASOUP_ANNOUNCED_IP}
-      - --lt-cred-mech
-      - --static-auth-secret=${TURN_CREDENTIAL}
+      - --use-auth-secret
+      - --static-auth-secret=${TURN_STATIC_AUTH_SECRET}
       - --realm=pettyconf.local
       - --min-port=49160
       - --max-port=49200
