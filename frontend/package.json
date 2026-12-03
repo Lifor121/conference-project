@@ -8,6 +8,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "lint": "eslint src",
+    "test": "node --experimental-test-module-mocks --test tests/*.test.js",
     "ci": "npm run lint && npm run build"
   },
   "dependencies": {
