@@ -7,6 +7,7 @@ const RECONNECT_BASE_MS = 1000
 const RECONNECT_MAX_MS = 10000
 const CLOSE_CODE_REPLACED = 4000
 const CLOSE_CODE_RECONNECT = 4001 // обрыв/пересборка: сервер хранит сессию в grace-периоде
+const CLOSE_CODE_HANDSHAKE_ERROR = 4002 // ошибка параметров рукопожатия: реконнект бессмыслен
 const CLOSE_CODE_LEAVE = 1000     // явный выход: сервер удаляет участника сразу
 
 const NET_PROBE_INTERVAL_MS = 1000
@@ -53,13 +54,14 @@ export class SignalingClient {
     this.attempt = 0
     this.retryTimer = 0
     this.ws = null
-    this.ready = Promise.resolve()
-    this._settle = null
+    this._ignoredCloseSockets = new WeakSet()
+    this._resetReady()
     this._lastMessageAt = Date.now()
 
     this._onOffline = () => {
+      if (this.terminal) return
       this._teardown('Сеть недоступна')
-      if (!this.closedByUs && this.status !== 'replaced') this._scheduleReconnect()
+      if (!this.terminal) this._scheduleReconnect()
     }
     this._onOnline = () => this.connectNow()
     window.addEventListener('offline', this._onOffline)
@@ -77,7 +79,7 @@ export class SignalingClient {
       const prevEffType = this._netEffType
       this._netType = type
       this._netEffType = effType
-      if (this.closedByUs || this.status === 'replaced') return
+      if (this.terminal) return
       const typeSwitched = NET_TYPES.has(prevType) && NET_TYPES.has(type) && prevType !== type
       // effectiveType учитываем только без type (десктоп), чтобы колебание 4g->3g не рвало сокет
       const effTypeSwitched = !type && Boolean(prevEffType && effType && prevEffType !== effType)
@@ -103,20 +105,50 @@ export class SignalingClient {
   }
 
   get terminal() {
-    return this.closedByUs || this.status === 'replaced'
+    return this.closedByUs || this.status === 'replaced' || this.status === 'closed'
+  }
+
+  _resetReady() {
+    const settle = {}
+    this.ready = new Promise((resolve, reject) => {
+      settle.resolve = (v) => {
+        if (this._settle === settle) this._settle = null
+        resolve(v)
+      }
+      settle.reject = (err) => {
+        if (this._settle === settle) this._settle = null
+        reject(err)
+      }
+    })
+    this.ready.catch(() => {}) // reject без ждущих не должен давать unhandled rejection
+    this._settle = settle
+    return settle
+  }
+
+  _cleanupLifecycle() {
+    clearInterval(this._watchdog)
+    clearTimeout(this.retryTimer)
+    this._stopProbeLoop()
+    window.removeEventListener('online', this._onOnline)
+    window.removeEventListener('offline', this._onOffline)
+    netConnection()?.removeEventListener?.('change', this._onNetChange)
   }
 
   _connect() {
+    if (this.terminal) return
+    if (this.ws) this._teardown('Соединение перезапущено')
+    this._setStatus(this.everOpened ? 'reconnecting' : 'connecting')
+
     // Пока браузер считает, что сети нет, ждём online с периодической перепроверкой
     if (isOffline()) {
-      if (this.everOpened) this._setStatus('reconnecting')
+      if (!this._settle) this._resetReady()
       clearTimeout(this.retryTimer)
       this.retryTimer = setTimeout(() => this._connect(), 3000)
       return
     }
 
-    this._teardown('Соединение перезапущено')
     this._lastConnectAt = Date.now()
+    const settle = !this.ws && this._settle ? this._settle : this._resetReady()
 
     const proto = location.protocol === 'https:' ? 'wss' : 'ws'
     let url = `${proto}://${location.host}/ws?roomId=${encodeURIComponent(this.roomId)}`
@@ -125,14 +157,6 @@ export class SignalingClient {
     const ws = new WebSocket(url)
     this.ws = ws
     this._lastMessageAt = Date.now()
-
-    const settle = {}
-    this.ready = new Promise((resolve, reject) => {
-      settle.resolve = resolve
-      settle.reject = reject
-    })
-    this.ready.catch(() => {}) // reject без ждущих не должен давать unhandled rejection
-    this._settle = settle
 
     ws.onopen = () => {
       if (ws !== this.ws) return // событие устаревшего сокета
@@ -172,7 +196,19 @@ export class SignalingClient {
     ws.onclose = (event) => {
       settle.reject(new Error('Соединение с сервером потеряно')) // no-op, если уже был open
 
-      if (ws !== this.ws) return
+      if (ws !== this.ws) {
+        if (
+          event.code === CLOSE_CODE_REPLACED &&
+          !this._ignoredCloseSockets.has(ws) &&
+          !this.terminal
+        ) {
+          this._teardown('Подключение перенесено в другую вкладку', { reconnect: false })
+          this._cleanupLifecycle()
+          this._setStatus('replaced')
+          this.onReplaced?.()
+        }
+        return
+      }
       for (const { reject } of this.pending.values()) {
         reject(new Error('Соединение с сервером потеряно'))
       }
@@ -182,8 +218,16 @@ export class SignalingClient {
         this._setStatus('closed')
         return
       }
+      if (this.terminal) return
+      if (event.code === CLOSE_CODE_HANDSHAKE_ERROR) {
+        // Ошибка рукопожатия (roomId/peerId) терминальна — реконнект не поможет
+        this._cleanupLifecycle()
+        this._setStatus('closed')
+        return
+      }
       if (event.code === CLOSE_CODE_REPLACED) {
         // Не переподключаемся, чтобы дубликат вкладки не воевал за сессию
+        this._cleanupLifecycle()
         this._setStatus('replaced')
         this.onReplaced?.()
         return
@@ -201,6 +245,10 @@ export class SignalingClient {
 
     const ws = this.ws
     if (!ws) return
+    if (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN) {
+      // Инициировали закрытие сами: поздний 4000 от adoptSameIdPeer для этого сокета игнорируем
+      this._ignoredCloseSockets.add(ws)
+    }
     if (reconnect) this.ws = null // игнорируем запоздалые события старого сокета
     try {
       ws.close(code, reconnect ? 'reconnect' : 'leave')
@@ -210,7 +258,7 @@ export class SignalingClient {
   }
 
   _checkSilence() {
-    if (this.closedByUs || this.status === 'replaced' || !this.ws) return
+    if (this.terminal || !this.ws) return
     const silentFor = Date.now() - this._lastMessageAt
     if (silentFor < this.pingSilenceMs) {
       if (this.status === 'open' && silentFor >= this.fastSilenceMs) {
@@ -224,13 +272,14 @@ export class SignalingClient {
       this.forceReconnect()
       return
     }
-    if (this.ws.readyState === WebSocket.CONNECTING) {
+    if (this.ws.readyState === WebSocket.CONNECTING || this.ws.readyState === WebSocket.CLOSING) {
       this._teardown('Подключение зависло')
       this._scheduleReconnect()
     }
   }
 
   _scheduleReconnect() {
+    if (this.terminal) return
     this._setStatus('reconnecting')
     clearTimeout(this.retryTimer)
     const delay = Math.min(RECONNECT_BASE_MS * 2 ** this.attempt, RECONNECT_MAX_MS)
@@ -240,15 +289,15 @@ export class SignalingClient {
     this._startProbeLoop()
   }
 
-  // Любой HTTP-ответ (даже 4xx/5xx) означает, что маршрут до сервера жив
+  // Зондируем `/` (а не `/ws`), чтобы не спамить 404 в DevTools; ответ < 500 подтверждает доступность хоста
   async _defaultProbeNetwork() {
     if (typeof fetch !== 'function') return false
     const url = `${location.protocol}//${location.host}/?netprobe=${Date.now()}`
     const ac = new AbortController()
     const timer = setTimeout(() => ac.abort(), NET_PROBE_TIMEOUT_MS)
     try {
-      await fetch(url, { method: 'HEAD', cache: 'no-store', signal: ac.signal })
-      return true
+      const res = await fetch(url, { method: 'HEAD', cache: 'no-store', signal: ac.signal })
+      return res.status < 500
     } catch {
       return false
     } finally {
@@ -303,14 +352,14 @@ export class SignalingClient {
   }
 
   connectNow() {
-    if (this.closedByUs || this.status === 'open' || this.status === 'replaced') return
+    if (this.terminal || this.status === 'open') return
     this.attempt = 0
     clearTimeout(this.retryTimer)
     this._connect()
   }
 
   forceReconnect() {
-    if (this.closedByUs || this.status === 'replaced') return
+    if (this.terminal) return
     this.attempt = 0
     clearTimeout(this.retryTimer)
     this._connect()
@@ -337,14 +386,12 @@ export class SignalingClient {
   close() {
     if (this.closedByUs) return
     this.closedByUs = true
-    clearInterval(this._watchdog)
-    clearTimeout(this.retryTimer)
-    this._stopProbeLoop()
-    window.removeEventListener('online', this._onOnline)
-    window.removeEventListener('offline', this._onOffline)
-    netConnection()?.removeEventListener?.('change', this._onNetChange)
+    this._cleanupLifecycle()
     this._sayGoodbye()
     this._teardown('Соединение закрыто', { reconnect: false, code: CLOSE_CODE_LEAVE })
+    if (!this.ws || this.ws.readyState === WebSocket.CLOSED) {
+      this._setStatus('closed')
+    }
   }
 
   // Явный fire-and-forget leave, чтобы сервер не ждал grace при потере close-фрейма
