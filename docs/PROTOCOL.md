@@ -30,8 +30,10 @@ id генерирует клиентом (инкремент), сервер ко
 | produce                | { transportId, kind, rtpParameters, source? } | { id } — id нового producer                                     |
 | consume                | { transportId, producerId, rtpCapabilities }  | { id, producerId, peerId, kind, rtpParameters, source }         |
 | resumeConsumer         | { consumerId }                                | {}                                                              |
+| pauseConsumer          | { consumerId }                                | {}                                                              |
 | pauseProducer | { producerId } | {} |
 | resumeProducer | { producerId } | {} |
+| closeProducer | { producerId } | {} — закрывает producer и рассылает `producerClosed` |
 
 Правила:
 
@@ -59,6 +61,7 @@ id генерирует клиентом (инкремент), сервер ко
 | 4001 | «пересобираю соединение, вернусь» (смена сети, watchdog) | сессия живёт в grace-периоде |
 | 4000 | «replaced» — сервер сам закрыл старый сокет при resume | особый случай (см. ниже) |
 | 1006 / 1005 | close-фрейма не было (сеть умерла) или старый клиент | сессия живёт в grace-периоде |
+| 4002 | ошибка handshake (`roomId` / `peerId`) — закрыто сервером | после `notification: "error"` клиент не переподключается |
 
 Метод `leave` — то же, что close(1000), но надёжнее: запрос долетает даже
 если close-фрейм потерялся. Клиент шлёт оба.

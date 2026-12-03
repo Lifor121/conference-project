@@ -1,7 +1,7 @@
 const crypto = require('node:crypto');
 
 const config = require('./config');
-const { getOrCreateRoom } = require('./rooms');
+const { getOrCreateRoom, getRoom } = require('./rooms');
 const { validateRoomForJoin } = require('./backend');
 const { workerPool } = require('./workers');
 
@@ -12,16 +12,15 @@ function peerInfo(peer) {
   return {
     id: peer.id,
     displayName: peer.displayName,
-    // detached — signaling-сокет отвалился, но сессия живёт в grace:
-    // вернувшийся после обрыва показывает у него бейдж «переподключается…»
-    detached: Boolean(peer.detached),
+    // detached — участнику уже разослали peerDetached (показывает бейдж «переподключается…»)
+    detached: Boolean(peer.detachNotified),
     producers: [...peer.producers.values()].map((p) => ({
       producerId: p.id,
       kind: p.kind,
       source: p.appData.source,
       paused: p.paused,
     })),
-  }
+  };
 }
 
 function assertJoined(peer) {
@@ -45,10 +44,10 @@ function transportsInfo(peer) {
 // Секрет один и тот же у coturn (--static-auth-secret) и здесь.
 function turnIceServers(peer) {
   const servers = [];
-  if (process.env.STUN_URL) servers.push({ urls: process.env.STUN_URL });
+  if (config.ice.stunUrl) servers.push({ urls: config.ice.stunUrl });
 
-  const turnUrl = process.env.TURN_URL;
-  const secret = process.env.TURN_STATIC_AUTH_SECRET;
+  const turnUrl = config.ice.turnUrl;
+  const secret = config.ice.turnStaticAuthSecret;
   if (turnUrl && secret) {
     const expiry = Math.floor(Date.now() / 1000) + config.app.turnCredTtlSec;
     const username = `${expiry}:${peer?.id ?? 'anonymous'}`;
@@ -75,14 +74,18 @@ async function join(peer, roomId, data) {
     };
   }
 
-  await validateRoomForJoin(roomId);
+  // живая сессия в памяти переживает временный сбой backend при переподключении
+  const existingRoom = getRoom(roomId);
+  if (!existingRoom?.peers.has(peer.id)) {
+    await validateRoomForJoin(roomId);
+  }
   const room = await getOrCreateRoom(roomId, workerPool);
 
   // При возврате с тем же peerId переносим медиа-сессию со старого сокета для ICE restart
   const resumed = room.adoptSameIdPeer(peer);
 
   // Лимит проверяем после takeover, чтобы «призрак» не занимал слот
-  if (room.isFull()) {
+  if (!resumed && room.isFull()) {
     const err = new Error('Room is full');
     err.code = 'room_full';
     throw err;
@@ -137,17 +140,41 @@ async function createWebRtcTransport(peer, _roomId, data) {
     }
   }
 
+  const {
+    enableUdp,
+    enableTcp,
+    preferUdp,
+    initialAvailableOutgoingBitrate,
+    maxIncomingBitrate,
+    minimumAvailableOutgoingBitrate,
+  } = config.mediasoup.webRtcTransport;
+  const webRtcServer = peer.room.worker?.appData?.webRtcServer;
+
   const options = {
-    listenIps: config.mediasoup.webRtcTransport.listenIps,
-    enableUdp: config.mediasoup.webRtcTransport.enableUdp,
-    enableTcp: config.mediasoup.webRtcTransport.enableTcp,
-    preferUdp: config.mediasoup.webRtcTransport.preferUdp,
+    ...(webRtcServer ? { webRtcServer } : { listenInfos: config.mediasoup.listenInfos }),
+    // передаём enableTcp явно, т.к. Router при наличии webRtcServer по умолчанию включает TCP
+    enableUdp,
+    enableTcp,
+    preferUdp,
     appData: { direction },
   };
   // стартовый лимит исходящего битрейта важен для recv (поток сервер → клиент)
-  if (direction === 'recv') options.initialAvailableOutgoingBitrate = 1_000_000;
+  if (direction === 'recv' && initialAvailableOutgoingBitrate > 0) {
+    options.initialAvailableOutgoingBitrate = initialAvailableOutgoingBitrate;
+  }
 
   const transport = await peer.room.router.createWebRtcTransport(options);
+  try {
+    if (direction === 'send' && maxIncomingBitrate > 0) {
+      await transport.setMaxIncomingBitrate(maxIncomingBitrate);
+    }
+    if (direction === 'recv' && minimumAvailableOutgoingBitrate > 0) {
+      await transport.setMinOutgoingBitrate(minimumAvailableOutgoingBitrate);
+    }
+  } catch (err) {
+    transport.close();
+    throw err;
+  }
 
   console.log(
     `[transport ${direction}] ports: ${transport.iceCandidates.map((c) => `${c.port}/${c.protocol}`).join(', ')}`,
@@ -177,7 +204,11 @@ async function connectWebRtcTransport(peer, _roomId, data) {
   assertJoined(peer);
   const transport = peer.transports.get(data.transportId);
   if (!transport) throw new Error('Transport not found');
-  await transport.connect({ dtlsParameters: data.dtlsParameters });
+  const dtls = data.dtlsParameters;
+  if (!dtls || typeof dtls !== 'object' || Array.isArray(dtls) || !Array.isArray(dtls.fingerprints)) {
+    throw new Error('dtlsParameters required');
+  }
+  await transport.connect({ dtlsParameters: dtls });
   return {};
 }
 
@@ -229,10 +260,6 @@ async function produce(peer, _roomId, data) {
   });
   peer.producers.set(producer.id, producer);
 
-  producer.on('score', (score) =>
-    console.log(`[score] producer ${data.kind}/${source}: ${JSON.stringify(score)}`),
-  )
-
   producer.on('transportclose', () => peer.producers.delete(producer.id));
 
   for (const other of peer.room.peers.values()) {
@@ -251,17 +278,23 @@ async function consume(peer, _roomId, data) {
   const transport = peer.transports.get(data.transportId);
   if (!transport) throw new Error('Transport not found');
   if (transport.appData.direction !== 'recv') throw new Error('Not a recv transport');
-  if (!data.rtpCapabilities) throw new Error('rtpCapabilities required');
+  const rtp = data.rtpCapabilities;
+  if (!rtp || typeof rtp !== 'object' || Array.isArray(rtp)) {
+    throw new Error('rtpCapabilities required');
+  }
 
   const found = peer.room.findProducer(data.producerId);
   if (!found) throw new Error('Producer not found');
   const [owner, producer] = found;
   if (owner.id === peer.id) throw new Error('Cannot consume own producer');
+  if (!peer.room.router.canConsume({ producerId: producer.id, rtpCapabilities: rtp })) {
+    throw new Error('Cannot consume producer');
+  }
 
   // создаём consumer на паузе — клиент подготовит track и вызовет resumeConsumer
   const consumer = await transport.consume({
     producerId: producer.id,
-    rtpCapabilities: data.rtpCapabilities,
+    rtpCapabilities: rtp,
     paused: true,
   });
   peer.consumers.set(consumer.id, consumer);
@@ -271,11 +304,6 @@ async function consume(peer, _roomId, data) {
     peer.consumers.delete(consumer.id);
     peer.send('consumerClosed', { consumerId: consumer.id });
   });
-  consumer.on('score', (score) =>
-    console.log(
-      `[score] consumer ${producer.appData.source}/${consumer.kind} → ${peer.displayName}: ${JSON.stringify(score)}`,
-    ),
-  );
 
   console.log(`[consumer] ${owner.displayName} → ${peer.displayName}: ${producer.appData.source}/${consumer.kind}`);
 
@@ -296,8 +324,16 @@ async function resumeConsumer(peer, _roomId, data) {
   if (!consumer) throw new Error('Consumer not found');
   console.log(
     `[resumeConsumer] ${peer.displayName}: ${data.consumerId.slice(0, 8)}, был на паузе: ${consumer.paused}`
-  )
+  );
   await consumer.resume();
+  return {};
+}
+
+async function pauseConsumer(peer, _roomId, data) {
+  assertJoined(peer);
+  const consumer = peer.consumers.get(data.consumerId);
+  if (!consumer) throw new Error('Consumer not found');
+  await consumer.pause();
   return {};
 }
 
@@ -331,6 +367,17 @@ async function resumeProducer(peer, _roomId, data) {
   return {};
 }
 
+async function closeProducer(peer, _roomId, data) {
+  assertJoined(peer);
+  const producer = peer.producers.get(data.producerId);
+  if (!producer) throw new Error('Producer not found');
+  peer.producers.delete(producer.id);
+  producer.close();
+  notifyProducerClosed(peer, producer);
+  console.log(`[producer] ${peer.displayName}: close ${producer.appData.source}/${producer.kind}`);
+  return {};
+}
+
 const handlers = {
   join,
   leave,
@@ -340,8 +387,10 @@ const handlers = {
   produce,
   consume,
   resumeConsumer,
+  pauseConsumer,
   pauseProducer,
   resumeProducer,
+  closeProducer,
 };
 
 module.exports = { handlers };
