@@ -21,13 +21,29 @@ const JOIN_RETRY_MAX_MS = 8000
 // Конечный таймаут для produce(), иначе при мёртвой сети повиснет авто-реконнект
 const PRODUCE_TIMEOUT_MS = 15000
 
-function withTimeout(promise, ms, label) {
+function produceWithTimeout(transport, options, label, getSignaling, isStale) {
+  let timedOut = false
+  const cleanupOrphan = (p) => {
+    try {
+      if (!p.closed) p.close()
+    } catch {
+      // продюсер мог уже закрыться вместе с транспортом
+    }
+    getSignaling()?.request('closeProducer', { producerId: p.id }).catch(() => {})
+  }
+  const producePromise = transport.produce(options).then((p) => {
+    if (timedOut || transport.closed || isStale?.()) {
+      cleanupOrphan(p)
+      throw new Error(`${label}: публикация отменена`)
+    }
+    return p
+  })
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(
-      () => reject(new Error(`${label}: превышено время ожидания (${ms / 1000}с)`)),
-      ms,
-    )
-    promise.then(
+    const timer = setTimeout(() => {
+      timedOut = true
+      reject(new Error(`${label}: превышено время ожидания (${PRODUCE_TIMEOUT_MS / 1000}с)`))
+    }, PRODUCE_TIMEOUT_MS)
+    producePromise.then(
       (value) => { clearTimeout(timer); resolve(value) },
       (err) => { clearTimeout(timer); reject(err) },
     )
@@ -106,12 +122,14 @@ export function useRoom({ session }) {
     cameraId: session.devices?.cameraId || '',
   })
   const selectedDevicesRef = useRef(selectedDevices)
-  selectedDevicesRef.current = selectedDevices
+  useEffect(() => { selectedDevicesRef.current = selectedDevices }, [selectedDevices])
 
   const pipelineRef = useRef(null)
+  const pipelineSeqRef = useRef(0)
 
   const ensureAudioPipeline = useCallback(async (rawTrack) => {
     if (!rawTrack) return null
+    const seq = ++pipelineSeqRef.current
     if (
       pipelineRef.current &&
       pipelineRef.current.rawTrack === rawTrack &&
@@ -127,6 +145,11 @@ export function useRoom({ session }) {
       enabled: deepFilterEnabledRef.current,
       speechAttenuationDb: attenuationDbRef.current,
     })
+    // Устаревший вызов после cleanup или нового ensureAudioPipeline не должен затереть активный пайплайн
+    if (seq !== pipelineSeqRef.current) {
+      pipeline?.cleanup?.()
+      return null
+    }
     pipelineRef.current = pipeline
     return pipeline
   }, [])
@@ -136,6 +159,10 @@ export function useRoom({ session }) {
     setDeepFilterEnabled(next)
     setSavedDeepFilterEnabled(next)
     pipelineRef.current?.setEnabled?.(next)
+    const rawTrack = r.current.rawAudioTrack
+    if (rawTrack?.readyState === 'live' && typeof rawTrack.applyConstraints === 'function') {
+      rawTrack.applyConstraints({ noiseSuppression: !next }).catch(() => {})
+    }
   }, [])
 
   const setAttenuationDb = useCallback(async (db) => {
@@ -172,30 +199,70 @@ export function useRoom({ session }) {
     },
   })
 
+  const stopScreenShare = useCallback(async () => {
+    const refs = r.current
+    const producer = refs.producers.get('screen:video')
+    refs.producers.delete('screen:video')
+    screenEnabledRef.current = false
+    setScreenEnabled(false)
+    setLocalScreenTrack(null)
+    if (!producer) return
+    const producerId = producer.id
+    producer.track?.stop()
+    if (!producer.closed) producer.close()
+    try {
+      await refs.signaling?.request('closeProducer', { producerId })
+    } catch {
+      // сокет уже мог закрыться
+    }
+  }, [])
+
   const watchProducer = useCallback((producer, key) => {
     r.current.producers.set(key, producer)
     producer.on('trackended', () => {
       console.warn(`[producer] ${key}: трек закончился (устройство отключилось?)`)
-      r.current.signaling
-        ?.request('pauseProducer', { producerId: producer.id })
-        .catch(() => {})
-      if (key === 'webcam:audio') {
-        audioEnabledRef.current = false
-        setAudioEnabledState(false)
-        pipelineRef.current?.cleanup?.()
-        pipelineRef.current = null
-      }
-      if (key === 'webcam:video') {
-        videoEnabledRef.current = false
-        setVideoEnabledState(false)
+      const refs = r.current
+      if (refs.producers.get(key) !== producer) {
+        if (!producer.closed) producer.close()
+        return
       }
       if (key === 'screen:video') {
         // пользователь нажал «Остановить показ» в браузерном диалоге
         stopScreenShare()
+        return
+      }
+      refs.producers.delete(key)
+      if (!producer.closed) producer.close()
+      refs.signaling?.request('closeProducer', { producerId: producer.id }).catch(() => {})
+      if (key === 'webcam:audio') {
+        audioEnabledRef.current = false
+        setAudioEnabledState(false)
+        pipelineSeqRef.current += 1
+        pipelineRef.current?.cleanup?.()
+        pipelineRef.current = null
+        if (refs.rawAudioTrack) {
+          refs.extraLocalTracks.delete(refs.rawAudioTrack)
+          refs.rawAudioTrack.stop()
+          refs.rawAudioTrack = null
+        }
+        if (refs.activeTracks.audio) {
+          refs.extraLocalTracks.delete(refs.activeTracks.audio)
+          refs.activeTracks.audio = null
+        }
+        setLocalAudioTrack(null)
+      }
+      if (key === 'webcam:video') {
+        videoEnabledRef.current = false
+        setVideoEnabledState(false)
+        if (refs.activeTracks.video) {
+          refs.extraLocalTracks.delete(refs.activeTracks.video)
+          refs.activeTracks.video.stop()
+          refs.activeTracks.video = null
+        }
+        setLocalVideoTrack(null)
       }
     })
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [stopScreenShare])
 
   // --- контролы (вызываются из RoomView) ---
 
@@ -206,6 +273,7 @@ export function useRoom({ session }) {
       return
     }
 
+    let newRawTrack = null
     try {
       const constraints = {
         audio: {
@@ -215,8 +283,13 @@ export function useRoom({ session }) {
           ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
         },
       }
+      const signaling = refs.signaling
       const stream = await navigator.mediaDevices.getUserMedia(constraints)
-      const newRawTrack = stream.getAudioTracks()[0]
+      if (refs.signaling !== signaling) {
+        stream.getTracks().forEach((t) => t.stop())
+        return
+      }
+      newRawTrack = stream.getAudioTracks()[0]
       if (!newRawTrack) throw new Error('Микрофон не найден')
 
       const oldRawTrack = refs.rawAudioTrack
@@ -224,7 +297,12 @@ export function useRoom({ session }) {
       refs.rawAudioTrack = newRawTrack
 
       const pipeline = await ensureAudioPipeline(newRawTrack)
-      const trackToProduce = pipeline?.track || newRawTrack
+      if (!pipeline) {
+        refs.extraLocalTracks.delete(newRawTrack)
+        newRawTrack.stop()
+        return
+      }
+      const trackToProduce = pipeline.track || newRawTrack
 
       trackToProduce.enabled = audioEnabledRef.current
       newRawTrack.enabled = audioEnabledRef.current
@@ -241,6 +319,16 @@ export function useRoom({ session }) {
         oldRawTrack.stop()
       }
     } catch (err) {
+      if (newRawTrack) {
+        refs.extraLocalTracks.delete(newRawTrack)
+        newRawTrack.stop()
+        if (refs.rawAudioTrack === newRawTrack) refs.rawAudioTrack = null
+        if (pipelineRef.current?.rawTrack === newRawTrack) {
+          pipelineSeqRef.current += 1
+          pipelineRef.current.cleanup?.()
+          pipelineRef.current = null
+        }
+      }
       console.error('[useRoom] Ошибка смены микрофона:', err)
       throw err
     }
@@ -257,7 +345,12 @@ export function useRoom({ session }) {
       const constraints = {
         video: deviceId ? { deviceId: { exact: deviceId } } : true,
       }
+      const signaling = refs.signaling
       const stream = await navigator.mediaDevices.getUserMedia(constraints)
+      if (refs.signaling !== signaling) {
+        stream.getTracks().forEach((t) => t.stop())
+        return
+      }
       const newTrack = stream.getVideoTracks()[0]
       if (!newTrack) throw new Error('Камера не найдена')
 
@@ -288,6 +381,7 @@ export function useRoom({ session }) {
     const producer = refs.producers.get('webcam:audio')
     try {
       if (!producer) {
+        const signaling = refs.signaling
         const stream = await navigator.mediaDevices.getUserMedia({
           audio: {
             echoCancellation: true,
@@ -298,35 +392,67 @@ export function useRoom({ session }) {
               : {}),
           },
         })
+        if (refs.signaling !== signaling) {
+          stream.getTracks().forEach((t) => t.stop())
+          return
+        }
         const rawTrack = stream.getAudioTracks()[0]
         if (!rawTrack) throw new Error('Микрофон не найден')
         refs.extraLocalTracks.add(rawTrack)
         refs.rawAudioTrack = rawTrack
 
         let trackToProduce = rawTrack
+        let createdPipeline = null
         try {
           const pipeline = await ensureAudioPipeline(rawTrack)
-          if (pipeline?.track) {
+          if (!pipeline) {
+            refs.extraLocalTracks.delete(rawTrack)
+            rawTrack.stop()
+            if (refs.rawAudioTrack === rawTrack) refs.rawAudioTrack = null
+            return
+          }
+          createdPipeline = pipeline
+          if (pipeline.track) {
             trackToProduce = pipeline.track
           }
         } catch (e) {
           console.warn('[useRoom] ошибка создания DeepFilterNet пайплайна:', e)
         }
+        if (refs.signaling !== signaling) {
+          refs.extraLocalTracks.delete(rawTrack)
+          rawTrack.stop()
+          if (refs.rawAudioTrack === rawTrack) refs.rawAudioTrack = null
+          if (createdPipeline && pipelineRef.current === createdPipeline) {
+            pipelineSeqRef.current += 1
+            pipelineRef.current.cleanup?.()
+            pipelineRef.current = null
+          }
+          return
+        }
 
         try {
-          const p = await withTimeout(
-            refs.sendTransport.produce({ track: trackToProduce, appData: { source: 'webcam' } }),
-            PRODUCE_TIMEOUT_MS,
+          const transport = refs.sendTransport
+          if (!transport || transport.closed) throw new Error('Транспорт отправки недоступен')
+          const p = await produceWithTimeout(
+            transport,
+            { track: trackToProduce, stopTracks: false, appData: { source: 'webcam' } },
             'публикация аудио',
+            () => r.current.signaling,
+            () => r.current.sendTransport !== transport,
           )
           watchProducer(p, 'webcam:audio')
           refs.activeTracks.audio = trackToProduce
           setLocalAudioTrack(trackToProduce)
           setAudioEnabled(true)
         } catch (e) {
+          refs.extraLocalTracks.delete(rawTrack)
           rawTrack.stop()
-          pipelineRef.current?.cleanup?.()
-          pipelineRef.current = null
+          if (refs.rawAudioTrack === rawTrack) refs.rawAudioTrack = null
+          if (createdPipeline && pipelineRef.current === createdPipeline) {
+            pipelineSeqRef.current += 1
+            pipelineRef.current.cleanup?.()
+            pipelineRef.current = null
+          }
           throw e
         }
         return
@@ -355,18 +481,27 @@ export function useRoom({ session }) {
     const producer = refs.producers.get('webcam:video')
     try {
       if (!producer) {
+        const signaling = refs.signaling
         const stream = await navigator.mediaDevices.getUserMedia({
           video: selectedDevicesRef.current.cameraId
             ? { deviceId: { exact: selectedDevicesRef.current.cameraId } }
             : true,
         })
+        if (refs.signaling !== signaling) {
+          stream.getTracks().forEach((t) => t.stop())
+          return
+        }
         const track = stream.getVideoTracks()[0]
         if (!track) throw new Error('Камера не найдена')
         try {
-          const p = await withTimeout(
-            refs.sendTransport.produce({ track, appData: { source: 'webcam' } }),
-            PRODUCE_TIMEOUT_MS,
+          const transport = refs.sendTransport
+          if (!transport || transport.closed) throw new Error('Транспорт отправки недоступен')
+          const p = await produceWithTimeout(
+            transport,
+            { track, stopTracks: false, appData: { source: 'webcam' } },
             'публикация видео',
+            () => r.current.signaling,
+            () => r.current.sendTransport !== transport,
           )
           watchProducer(p, 'webcam:video')
           refs.extraLocalTracks.add(track)
@@ -393,23 +528,6 @@ export function useRoom({ session }) {
     }
   }
 
-  async function stopScreenShare() {
-    const refs = r.current
-    const producer = refs.producers.get('screen:video')
-    refs.producers.delete('screen:video')
-    setScreenEnabledSync(false)
-    setLocalScreenTrack(null)
-    if (producer && !producer.closed) {
-      producer.track?.stop()
-      try {
-        await refs.signaling?.request('pauseProducer', { producerId: producer.id })
-      } catch {
-        // сокет уже мог закрыться
-      }
-      producer.close()
-    }
-  }
-
   async function toggleScreenShare() {
     const refs = r.current
     if (!refs.signaling || !refs.sendTransport) return
@@ -422,14 +540,26 @@ export function useRoom({ session }) {
       return
     }
     try {
+      const signaling = refs.signaling
       const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false })
+      if (refs.signaling !== signaling) {
+        stream.getTracks().forEach((t) => t.stop())
+        return
+      }
       const track = stream.getVideoTracks()[0]
       if (!track) throw new Error('Трек экрана не получен')
+      const transport = refs.sendTransport
+      if (!transport || transport.closed) {
+        track.stop()
+        return
+      }
       try {
-        const p = await withTimeout(
-          refs.sendTransport.produce({ track, appData: { source: 'screen' } }),
-          PRODUCE_TIMEOUT_MS,
+        const p = await produceWithTimeout(
+          transport,
+          { track, appData: { source: 'screen' } },
           'демонстрация экрана',
+          () => r.current.signaling,
+          () => r.current.sendTransport !== transport,
         )
         watchProducer(p, 'screen:video')
         setScreenEnabledSync(true)
@@ -496,10 +626,12 @@ export function useRoom({ session }) {
       // два newProducer подряд не должны создать два транспорта
       if (!refs.recvTransportPromise) {
         refs.recvTransportPromise = (async () => {
-          const transport = refs.device.createRecvTransport(
-            await refs.signaling.request('createWebRtcTransport', { direction: 'recv' }),
-            { iceServers: refs.iceServers },
-          )
+          const params = await refs.signaling.request('createWebRtcTransport', { direction: 'recv' })
+          if (disposed || !refs.device || !refs.signaling) return null
+          const transport = refs.device.createRecvTransport({
+            ...params,
+            iceServers: refs.iceServers,
+          })
           transport.on('connect', ({ dtlsParameters }, callback, errback) => {
             refs.signaling
               .request('connectWebRtcTransport', { transportId: transport.id, dtlsParameters })
@@ -519,11 +651,13 @@ export function useRoom({ session }) {
 
     async function consumeProducer({ producerId }) {
       const transport = await ensureRecvTransport()
+      if (disposed || !transport || transport.closed || !refs.signaling || !refs.device) return
       const data = await refs.signaling.request('consume', {
         transportId: transport.id,
         producerId,
         rtpCapabilities: refs.device.rtpCapabilities,
       })
+      if (disposed || transport.closed) return
 
       // сервер создал consumer на паузе — локальный тоже, иначе потеряем первые кадры
       const consumer = await transport.consume({
@@ -533,20 +667,55 @@ export function useRoom({ session }) {
         rtpParameters: data.rtpParameters,
         appData: { source: data.source },
       })
+      if (disposed || transport.closed) {
+        consumer.close()
+        return
+      }
+
+      const initialPaused = Boolean(data.producerPaused)
+      if (initialPaused) consumer.pause()
 
       const key = `${data.source}:${data.kind}` // webcam:audio | webcam:video | screen:video
-      refs.consumers.set(consumer.id, { consumer, peerId: data.peerId, key })
+      const entry = { consumer, peerId: data.peerId, key, paused: initialPaused }
+      refs.consumers.set(consumer.id, entry)
       consumer.on('transportclose', () => removeConsumerTrack(consumer.id))
 
-      // если источник уже на паузе — трек в UI не показываем, consumer не резюмим
-      const track = data.producerPaused ? null : consumer.track
-      setRemotePeers((prev) =>
-        prev.map((p) =>
-          p.id === data.peerId ? { ...p, tracks: { ...p.tracks, [key]: track } } : p,
-        ),
-      )
-      if (!data.producerPaused) {
+      if (initialPaused) {
+        // если источник уже на паузе — трек в UI не показываем, consumer не резюмим
+        setRemotePeers((prev) =>
+          prev.map((p) =>
+            p.id === data.peerId ? { ...p, tracks: { ...p.tracks, [key]: null } } : p,
+          ),
+        )
+        return
+      }
+
+      try {
         await refs.signaling.request('resumeConsumer', { consumerId: consumer.id })
+        if (disposed || transport.closed) {
+          consumer.close()
+          refs.consumers.delete(consumer.id)
+          return
+        }
+        if (!refs.consumers.has(consumer.id)) return
+        if (!entry.paused) {
+          setRemotePeers((prev) =>
+            prev.map((p) =>
+              p.id === data.peerId ? { ...p, tracks: { ...p.tracks, [key]: consumer.track } } : p,
+            ),
+          )
+        }
+      } catch (e) {
+        if (disposed || transport.closed) {
+          consumer.close()
+          refs.consumers.delete(consumer.id)
+          return
+        }
+        if (!refs.consumers.has(consumer.id)) return
+        // Оставляем consumer на паузе в refs.consumers и не удаляем triedProducerIds — reconcilePeers резюмит его после реконнекта
+        entry.paused = true
+        consumer.pause()
+        console.warn('[consume] не удалось возобновить приём:', e.message)
       }
     }
 
@@ -635,19 +804,38 @@ export function useRoom({ session }) {
 
     // кто-то замьютился / включил камеру — обновляем треки в UI
     function setProducerPaused({ producerId }, paused) {
+      const nextPaused = Boolean(paused)
       for (const entry of refs.consumers.values()) {
         if (entry.consumer.producerId !== producerId) continue
-        const track = paused ? null : entry.consumer.track
+        if (entry.paused === nextPaused) continue
+        entry.paused = nextPaused
+        if (nextPaused) {
+          entry.consumer.pause()
+        } else {
+          entry.consumer.resume()
+        }
+        const track = nextPaused ? null : entry.consumer.track
         setRemotePeers((prev) =>
           prev.map((p) =>
             p.id === entry.peerId ? { ...p, tracks: { ...p.tracks, [entry.key]: track } } : p,
           ),
         )
-        if (!paused) {
+        if (!nextPaused) {
           // consumer мог быть создан на паузе (источник был выключен) — резюмим
           refs.signaling
             .request('resumeConsumer', { consumerId: entry.consumer.id })
-            .catch(() => {})
+            .catch((e) => {
+              if (disposed || refs.consumers.get(entry.consumer.id) !== entry || entry.paused) return
+              // Оставляем на паузе, чтобы reconcilePeers повторил resumeConsumer при следующем реконнекте
+              entry.paused = true
+              entry.consumer.pause()
+              setRemotePeers((prev) =>
+                prev.map((p) =>
+                  p.id === entry.peerId ? { ...p, tracks: { ...p.tracks, [entry.key]: null } } : p,
+                ),
+              )
+              console.warn('[consume] не удалось возобновить приём:', e.message)
+            })
         }
       }
     }
@@ -729,7 +917,9 @@ export function useRoom({ session }) {
         const entry = [...refs.consumers.values()].find(
           (c) => c.consumer.producerId === prod.producerId,
         )
-        if (entry) setProducerPaused({ producerId: prod.producerId }, prod.paused)
+        if (entry && entry.paused !== Boolean(prod.paused)) {
+          setProducerPaused({ producerId: prod.producerId }, prod.paused)
+        }
       }
     }
 
@@ -782,15 +972,21 @@ export function useRoom({ session }) {
       closeRecvTransport()
       for (const { consumer } of refs.consumers.values()) consumer.close()
       refs.consumers.clear()
+      const screenProducer = refs.producers.get('screen:video')
+      screenProducer?.track?.stop?.()
+      if (screenProducer && !screenProducer.closed) screenProducer.close()
+      setScreenEnabledSync(false)
+      setLocalScreenTrack(null)
       refs.producers.clear()
       triedProducerIds.clear()
       pendingProducerIds.clear()
 
-      const sendTransport = refs.device.createSendTransport(
-        await refs.signaling.request('createWebRtcTransport', { direction: 'send' }),
-        { iceServers: refs.iceServers },
-      )
-      if (disposed || seq !== joinSeq) return
+      const sendTransportParams = await refs.signaling.request('createWebRtcTransport', { direction: 'send' })
+      if (disposed || seq !== joinSeq || !refs.device) return
+      const sendTransport = refs.device.createSendTransport({
+        ...sendTransportParams,
+        iceServers: refs.iceServers,
+      })
       sendTransport.on('connect', ({ dtlsParameters }, callback, errback) => {
         refs.signaling
           .request('connectWebRtcTransport', { transportId: sendTransport.id, dtlsParameters })
@@ -811,39 +1007,104 @@ export function useRoom({ session }) {
       refs.sendTransport = sendTransport
       watchTransport(sendTransport, 'send')
 
+      // При StrictMode remount треки из extraLocalTracks могли остановиться в cleanup первого маунта
+      if (refs.rawAudioTrack?.readyState === 'ended' && navigator.mediaDevices?.getUserMedia) {
+        try {
+          const micId = selectedDevicesRef.current.micId
+          const stream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              echoCancellation: true,
+              noiseSuppression: !deepFilterEnabledRef.current,
+              autoGainControl: true,
+              ...(micId ? { deviceId: { exact: micId } } : {}),
+            },
+          })
+          if (disposed || seq !== joinSeq) {
+            stream.getTracks().forEach((t) => t.stop())
+            return
+          }
+          const track = stream.getAudioTracks()[0] ?? null
+          if (track) refs.extraLocalTracks.add(track)
+          refs.rawAudioTrack = track
+          refs.activeTracks.audio = track
+          setLocalAudioTrack(track)
+        } catch (err) {
+          console.warn('[useRoom] не удалось переоткрыть микрофон:', err)
+          refs.rawAudioTrack = null
+          refs.activeTracks.audio = null
+          setLocalAudioTrack(null)
+          setAudioEnabled(false)
+        }
+      }
+      if (refs.activeTracks.video?.readyState === 'ended' && navigator.mediaDevices?.getUserMedia) {
+        try {
+          const cameraId = selectedDevicesRef.current.cameraId
+          const stream = await navigator.mediaDevices.getUserMedia({
+            video: cameraId ? { deviceId: { exact: cameraId } } : true,
+          })
+          if (disposed || seq !== joinSeq) {
+            stream.getTracks().forEach((t) => t.stop())
+            return
+          }
+          const track = stream.getVideoTracks()[0] ?? null
+          if (track) refs.extraLocalTracks.add(track)
+          refs.activeTracks.video = track
+          setLocalVideoTrack(track)
+        } catch (err) {
+          console.warn('[useRoom] не удалось переоткрыть камеру:', err)
+          refs.activeTracks.video = null
+          setLocalVideoTrack(null)
+          setVideoEnabled(false)
+        }
+      }
+
       const publishes = []
       let audioTrack = refs.activeTracks.audio
       if (refs.rawAudioTrack && (!pipelineRef.current || pipelineRef.current.rawTrack !== refs.rawAudioTrack)) {
         try {
           const pipeline = await ensureAudioPipeline(refs.rawAudioTrack)
+          if (disposed || seq !== joinSeq) {
+            pipeline?.cleanup?.()
+            if (pipeline && pipelineRef.current === pipeline) pipelineRef.current = null
+            return
+          }
           if (pipeline?.track) {
             audioTrack = pipeline.track
             refs.activeTracks.audio = pipeline.track
             setLocalAudioTrack(pipeline.track)
+          } else {
+            // Конкурентная смена устройства или trackended — берём актуальный трек без отмены входа
+            audioTrack = refs.activeTracks.audio
           }
         } catch (err) {
           console.warn('[useRoom] ошибка запуска DeepFilterNet:', err)
+          audioTrack = refs.activeTracks.audio
         }
       }
+      if (audioTrack?.readyState === 'ended') audioTrack = null
       const videoTrack = refs.activeTracks.video
       if (audioTrack) {
         audioTrack.enabled = audioEnabledRef.current
         if (refs.rawAudioTrack) refs.rawAudioTrack.enabled = audioEnabledRef.current
         publishes.push(
-          withTimeout(
-            sendTransport.produce({ track: audioTrack, appData: { source: 'webcam' } }),
-            PRODUCE_TIMEOUT_MS,
+          produceWithTimeout(
+            sendTransport,
+            { track: audioTrack, stopTracks: false, appData: { source: 'webcam' } },
             'публикация аудио',
+            () => r.current.signaling,
+            () => disposed || seq !== joinSeq,
           ).then((p) => watchProducer(p, 'webcam:audio')),
         )
       }
       if (videoTrack) {
         videoTrack.enabled = videoEnabledRef.current
         publishes.push(
-          withTimeout(
-            sendTransport.produce({ track: videoTrack, appData: { source: 'webcam' } }),
-            PRODUCE_TIMEOUT_MS,
+          produceWithTimeout(
+            sendTransport,
+            { track: videoTrack, stopTracks: false, appData: { source: 'webcam' } },
             'публикация видео',
+            () => r.current.signaling,
+            () => disposed || seq !== joinSeq,
           ).then((p) => watchProducer(p, 'webcam:video')),
         )
       }
@@ -851,17 +1112,32 @@ export function useRoom({ session }) {
       if (disposed || seq !== joinSeq) return
 
       const pauses = []
-      if (audioTrack && !audioEnabledRef.current) {
+      const audioProducer = refs.producers.get('webcam:audio')
+      if (
+        audioProducer &&
+        !audioProducer.closed &&
+        refs.activeTracks.audio &&
+        audioProducer.track !== refs.activeTracks.audio &&
+        refs.activeTracks.audio.readyState === 'live'
+      ) {
+        await audioProducer.replaceTrack({ track: refs.activeTracks.audio })
+        if (disposed || seq !== joinSeq) return
+      }
+      if (audioTrack && audioProducer && !audioEnabledRef.current) {
+        audioProducer.pause()
         pauses.push(refs.signaling.request('pauseProducer', {
-          producerId: refs.producers.get('webcam:audio')?.id,
+          producerId: audioProducer.id,
         }))
       }
-      if (videoTrack && !videoEnabledRef.current) {
+      const videoProducer = refs.producers.get('webcam:video')
+      if (videoTrack && videoProducer && !videoEnabledRef.current) {
+        videoProducer.pause()
         pauses.push(refs.signaling.request('pauseProducer', {
-          producerId: refs.producers.get('webcam:video')?.id,
+          producerId: videoProducer.id,
         }))
       }
       await Promise.all(pauses)
+      if (disposed || seq !== joinSeq) return
 
       joinAttempt = 0
       refs.resumeAttempts = 0
@@ -922,17 +1198,26 @@ export function useRoom({ session }) {
     })
     refs.signaling = signaling
 
-    // При закрытии вкладки шлём явный leave, но при F5 (через Navigation API) сохраняем сессию на grace
+    // Без Navigation API (Firefox/Safari) F5 неотличим от закрытия вкладки — оставляем сессию на grace
+    let navTrackingActive = false
     let pageReloading = false
+    const onNavigate = (e) => {
+      pageReloading = e?.navigationType === 'reload'
+    }
+    const onNavigateError = () => {
+      pageReloading = false
+    }
     try {
-      window.navigation?.addEventListener?.('navigate', (e) => {
-        if (e?.navigationType === 'reload') pageReloading = true
-      })
+      if (typeof window.navigation?.addEventListener === 'function') {
+        window.navigation.addEventListener('navigate', onNavigate)
+        window.navigation.addEventListener('navigateerror', onNavigateError)
+        navTrackingActive = true
+      }
     } catch {
       // Navigation API отсутствует
     }
     const onPageHide = (event) => {
-      if (disposed) return
+      if (disposed || !navTrackingActive) return
       if (event.persisted || pageReloading) return // bfcache или перезагрузка — сессию не закрываем
       refs.signaling?.close()
     }
@@ -942,13 +1227,20 @@ export function useRoom({ session }) {
       disposed = true
       clearTimeout(joinRetryTimer)
       window.removeEventListener('pagehide', onPageHide)
+      if (navTrackingActive) {
+        window.navigation?.removeEventListener?.('navigate', onNavigate)
+        window.navigation?.removeEventListener?.('navigateerror', onNavigateError)
+      }
       refs.signaling?.close()
       refs.sendTransport?.close()
       closeRecvTransport()
       for (const { consumer } of refs.consumers.values()) consumer.close()
       refs.consumers.clear()
+      pipelineSeqRef.current += 1
       pipelineRef.current?.cleanup?.()
       pipelineRef.current = null
+      // pipeline.cleanup() остановил processedTrack — возвращаем ссылку на живой rawAudioTrack
+      refs.activeTracks.audio = refs.rawAudioTrack
       for (const track of refs.extraLocalTracks) track.stop()
       refs.extraLocalTracks.clear()
       refs.producers.get('screen:video')?.track?.stop?.()

@@ -7,7 +7,7 @@ export default function RoomPage() {
   const { roomId } = useParams()
   const [session, setSession] = useState(null)
   const sessionRef = useRef(null)
-  sessionRef.current = session
+  useEffect(() => { sessionRef.current = session }, [session])
 
   // уход со страницы (назад/вперёд по истории) не должен оставлять камеру включённой
   useEffect(() => () => {
