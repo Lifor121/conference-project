@@ -1,7 +1,27 @@
+function parsePositiveInt(raw, fallback) {
+  const n = parseInt(raw || String(fallback), 10);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+const mediasoupListenIp = process.env.MEDIASOUP_LISTEN_IP || '0.0.0.0';
+const mediasoupAnnouncedAddress = process.env.MEDIASOUP_ANNOUNCED_IP || undefined;
+const mediasoupEnableTcp = process.env.MEDIASOUP_ENABLE_TCP === 'true';
+const mediasoupPortRange = {
+  min: parseInt(process.env.MEDIASOUP_RTC_MIN_PORT || '40000', 10),
+  max: parseInt(process.env.MEDIASOUP_RTC_MAX_PORT || '40100', 10),
+};
+const minOutgoingBitrate = parsePositiveInt(process.env.MEDIASOUP_MIN_OUTGOING_BITRATE, 100_000);
+
 module.exports = {
   httpPort: parseInt(process.env.HTTP_PORT || '4443', 10),
   listenIp: process.env.LISTEN_IP || '0.0.0.0',
   backendUrl: process.env.BACKEND_URL || 'http://backend:8000',
+
+  ice: {
+    stunUrl: process.env.STUN_URL || '',
+    turnUrl: process.env.TURN_URL || '',
+    turnStaticAuthSecret: process.env.TURN_STATIC_AUTH_SECRET || '',
+  },
 
   app: {
     maxPeersPerRoom: parseInt(process.env.MAX_PEERS_PER_ROOM || '50', 10),
@@ -25,22 +45,40 @@ module.exports = {
 
   mediasoup: {
     worker: {
-      rtcMinPort: parseInt(process.env.MEDIASOUP_RTC_MIN_PORT || '40000', 10),
-      rtcMaxPort: parseInt(process.env.MEDIASOUP_RTC_MAX_PORT || '40100', 10),
       logLevel: 'warn',
       logTags: ['info', 'ice', 'dtls', 'rtp', 'srtp', 'rtcp'],
     },
 
+    // общий порт-диапазон на один WebRtcServer на воркер (до 4 портов из 40000-40100/udp);
+    // TCP выключен по умолчанию, т.к. compose и VPS-файрвол пробрасывают только 40000-40100/udp
+    listenInfos: [
+      {
+        protocol: 'udp',
+        ip: mediasoupListenIp,
+        announcedAddress: mediasoupAnnouncedAddress,
+        portRange: mediasoupPortRange,
+      },
+      ...(mediasoupEnableTcp
+        ? [{
+            protocol: 'tcp',
+            ip: mediasoupListenIp,
+            announcedAddress: mediasoupAnnouncedAddress,
+            portRange: mediasoupPortRange,
+          }]
+        : []),
+    ],
+
     webRtcTransport: {
-      listenIps: [
-        {
-          ip: process.env.MEDIASOUP_LISTEN_IP || '0.0.0.0',
-          announcedIp: process.env.MEDIASOUP_ANNOUNCED_IP || null,
-        },
-      ],
       enableUdp: true,
-      enableTcp: false,
+      enableTcp: mediasoupEnableTcp,
       preferUdp: true,
+      initialAvailableOutgoingBitrate: parsePositiveInt(
+        process.env.MEDIASOUP_INITIAL_OUTGOING_BITRATE,
+        1_000_000,
+      ),
+      maxIncomingBitrate: parsePositiveInt(process.env.MEDIASOUP_MAX_INCOMING_BITRATE, 2_500_000),
+      // mediasoup требует minimumAvailableOutgoingBitrate >= 30000 или 0 (без лимита)
+      minimumAvailableOutgoingBitrate: minOutgoingBitrate > 0 ? Math.max(minOutgoingBitrate, 30_000) : 0,
     },
   },
 };
