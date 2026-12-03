@@ -5,7 +5,8 @@
   "scripts": {
     "start": "node src/index.js",
     "dev": "node --watch src/index.js",
-    "lint": "eslint src tools"
+    "lint": "eslint src tools tests",
+    "test": "node --test tests"
   },
   "dependencies": {
     "express": "^4.21.0",
