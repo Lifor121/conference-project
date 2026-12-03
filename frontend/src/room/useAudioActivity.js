@@ -86,7 +86,6 @@ export function useAudioActivity(track, enabled = true, threshold = 16) {
       }
     }
 
-    // Проверяем каждые 90 мс — плавно и не грузит процессор
     intervalId = setInterval(checkVolume, 90)
 
     return () => {
@@ -96,7 +95,7 @@ export function useAudioActivity(track, enabled = true, threshold = 16) {
       try {
         source?.disconnect()
       } catch {
-        // no-op
+        // уже отключён
       }
     }
   }, [track, enabled, threshold])

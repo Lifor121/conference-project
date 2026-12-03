@@ -9,7 +9,7 @@ class WorkerPool {
   }
 
   async start() {
-    // рекомендация mediasoup: один worker на ядро, но > 4 для фазы 1 ни к чему
+    // Один C++-воркер на ядро CPU, ограничиваем 4 для экономии памяти и портов
     const num = Math.min(os.cpus().length, 4);
     for (let i = 0; i < num; i++) {
       const worker = await mediasoup.createWorker({

@@ -5,10 +5,10 @@ import { noiseSuppressionAudioWorkletVitePlugin } from '@workadventure/noise-sup
 export default defineConfig({
   plugins: [react(), noiseSuppressionAudioWorkletVitePlugin()],
   server: {
-    host: true, // слушать 0.0.0.0 — иначе из контейнера порт не достучится
+    host: true, // нужен 0.0.0.0 для доступа к dev-серверу снаружи контейнера
     port: 5173,
     proxy: {
-      // относительные /api/* работают и в dev (прокси), и в prod (nginx) —
+      // проксируем /api и /ws, чтобы в dev совпадали origin и пути с prod-nginx
       '/api': {
         target: 'http://backend:8000',
         changeOrigin: true,

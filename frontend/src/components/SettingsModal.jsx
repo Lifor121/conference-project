@@ -28,7 +28,6 @@ export default function SettingsModal({
   const [switchingMic, setSwitchingMic] = useState(false)
   const [switchingCamera, setSwitchingCamera] = useState(false)
 
-  // Обновление списка доступных устройств
   useEffect(() => {
     if (!isOpen) return
 
@@ -56,7 +55,6 @@ export default function SettingsModal({
     }
   }, [isOpen])
 
-  // Закрытие по Escape и клику вне модального окна
   useEffect(() => {
     if (!isOpen) return
 
@@ -137,7 +135,6 @@ export default function SettingsModal({
         </header>
 
         <div className="settings-modal-content">
-          {/* Секция: Устройства ввода */}
           <section className="settings-section">
             <div className="settings-section-header">
               <span className="settings-section-title">Устройства</span>
@@ -192,7 +189,6 @@ export default function SettingsModal({
             </div>
           </section>
 
-          {/* Секция: Шумоподавление */}
           <section className="settings-section">
             <div className="settings-section-header">
               <span className="settings-section-title">Шумоподавление</span>
@@ -243,7 +239,6 @@ export default function SettingsModal({
             )}
           </section>
 
-          {/* Секция: Тема оформления */}
           <section className="settings-section">
             <div className="settings-section-header">
               <span className="settings-section-title">Тема оформления</span>

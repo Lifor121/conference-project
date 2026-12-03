@@ -20,9 +20,7 @@ app.get('/stats', (_req, res) => {
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 1024 * 1024 });
 
-// heartbeat: браузеры отвечают на protocol-level ping автоматически.
-// Нет ответа два цикла подряд — соединение мертво:
-// terminate -> 'close' -> removePeer
+// Браузер отвечает на protocol-level ping автоматически; два пропуска подряд — сокет мёртв
 const HEARTBEAT_MS = 10000;
 
 const heartbeat = setInterval(() => {
@@ -36,9 +34,7 @@ const heartbeat = setInterval(() => {
   }
 }, HEARTBEAT_MS);
 
-// app-level ping: protocol-ping из heartbeat браузер видит, но не отдаёт
-// странице — поэтому дублируем его обычным сообщением. Если клиент не видит
-// ping'и N интервалов подряд, соединение half-open и его надо пересоздавать
+// Дублируем ping JSON-сообщением, т.к. браузер скрывает protocol-level ping от JS-страницы
 const appPing = setInterval(() => {
   for (const client of wss.clients) {
     if (client.readyState === client.OPEN) {
@@ -47,7 +43,6 @@ const appPing = setInterval(() => {
   }
 }, config.app.pingIntervalMs);
 
-// здоровье медиа: score producers всех комнат → mediaStalled «замолчавшим»
 const mediaHealth = setInterval(checkAllRoomsMediaHealth, config.app.mediaHealthIntervalMs);
 
 wss.on('close', () => {
@@ -85,7 +80,7 @@ wss.on('connection', (socket, req) => {
     try {
       msg = JSON.parse(raw.toString());
     } catch {
-      return; // битый JSON игнорируем
+      return;
     }
     if (typeof msg?.method !== 'string') return;
 
@@ -108,10 +103,7 @@ wss.on('connection', (socket, req) => {
     console.log(`[ws] disconnect peer=${peer.id.slice(0, 8)} code=${code}`);
     if (peer.room) {
       try {
-        // сессия не сносится сразу, если клиент может вернуться (смена
-        // сети): grace-период на возвращение тем же peerId. Код закрытия
-        // отличает намеренный выход (1000 — убираем сразу) от обрыва —
-        // см. Room.onPeerSocketClose
+        // По close-коду Room решает: удалить пира сразу (1000) или держать grace-период
         peer.room.onPeerSocketClose(peer, code);
       } catch (err) {
         console.error(`[ws] cleanup error: ${err.message}`);

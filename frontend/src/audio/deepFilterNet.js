@@ -50,7 +50,7 @@ export function setSavedAttenuationDb(val) {
 
 /**
  * Оборачивает аудиодорожку микрофона в AudioWorklet с DeepFilterNet3.
- * Возвращает { track, rawTrack, cleanup, setEnabled, isEnabled, setLevel, getLevel, isFiltered, ready }
+ * Возвращает { track, rawTrack, cleanup, setEnabled, isEnabled, setLevel, getLevel, isFiltered, ready? }
  */
 export async function createDeepFilterPipeline(rawTrack, options = {}) {
   if (!rawTrack || rawTrack.kind !== 'audio') {
@@ -126,7 +126,6 @@ export async function createDeepFilterPipeline(rawTrack, options = {}) {
     sourceNode.connect(dryGain)
     dryGain.connect(destNode)
 
-    // Инициализация Wasm-ноды DeepFilterNet3
     workletHandle = await createDeepFilterNetAudioWorklet(audioContext, {
       speechAttenuationDb: currentAttenuationDb,
       pauseAttenuationDb: Math.min(currentAttenuationDb + 20, 60),
@@ -161,7 +160,6 @@ export async function createDeepFilterPipeline(rawTrack, options = {}) {
 
     processedTrack.enabled = rawTrack.enabled
 
-    // Синхронизация mute/unmute
     const syncEnabled = () => {
       if (processedTrack) processedTrack.enabled = rawTrack.enabled
     }

@@ -64,10 +64,7 @@ async function join(peer, roomId, data) {
   const displayName = typeof data.displayName === 'string' ? data.displayName.trim() : '';
   if (!displayName || displayName.length > 64) throw new Error('Invalid displayName');
 
-  // повторный join на том же соединении — идемпотентный ретрай: клиент мог
-  // упасть посреди восстановления и начать заново. Отдаём и список живых
-  // транспортов: после mediaStalled / ICE-рестартов клиенту не обязательна
-  // полная пересборка — хватит restartIce выживших
+  // Повторный join на том же сокете идемпотентен: возвращаем актуальное состояние и живые транспорты
   if (peer.joined) {
     return {
       rtpCapabilities: peer.room.rtpCapabilities,
@@ -78,30 +75,24 @@ async function join(peer, roomId, data) {
     };
   }
 
-  // 1) комната существует и открыта? — решает backend
   await validateRoomForJoin(roomId);
-
-  // 2) поднимаем Room в этом процессе (роутер создаётся при первом участнике)
   const room = await getOrCreateRoom(roomId, workerPool);
 
-  // 3) этот участник уже в комнате со старым соединением? Переносим его
-  //    медиа-сессию (транспорты, producers, consumers) на новое соединение:
-  //    вернувшийся оживит их ICE-рестартом, остальные ничего не заметят
+  // При возврате с тем же peerId переносим медиа-сессию со старого сокета для ICE restart
   const resumed = room.adoptSameIdPeer(peer);
 
-  // 4) лимит проверяем после takeover — призрак не должен занимать место
+  // Лимит проверяем после takeover, чтобы «призрак» не занимал слот
   if (room.isFull()) {
     const err = new Error('Room is full');
     err.code = 'room_full';
     throw err;
   }
 
-  // 5) входим
   peer.displayName = displayName;
   peer.joined = true;
   room.addPeer(peer);
 
-  // 6) объявляем остальным только новичков — вернувшийся для них не уходил
+  // Вернувшийся участник не «исчезал» для остальных — newPeer шлём только новичкам
   if (!resumed) {
     for (const other of room.peers.values()) {
       if (other.id !== peer.id) {
@@ -119,10 +110,7 @@ async function join(peer, roomId, data) {
   };
 }
 
-// явный выход из комнаты (кнопка «Выйти», закрытие вкладки): не ждём
-// grace-периода — сессию снимаем сразу, остальные сразу видят peerClosed.
-// Следом клиент закроет сокет кодом 1000 с тем же эффектом — это страховка
-// на случай, когда close-фрейм не долетел
+// Явный выход (кнопка «Выйти» / pagehide): закрываем сессию сразу, без grace (страховка к close 1000)
 async function leave(peer) {
   if (peer.room && !peer.superseded && peer.joined) {
     console.log(`[room ${peer.room.id}] ${peer.displayName} вышел (leave) — убираем сразу`);
@@ -141,7 +129,7 @@ async function createWebRtcTransport(peer, _roomId, data) {
     throw new Error("direction must be 'send' or 'recv'");
   }
 
-  // переподключение
+  // При пересоздании транспорта закрываем прежний того же направления
   for (const [id, t] of peer.transports) {
     if (t.appData.direction === direction) {
       peer.transports.delete(id);
@@ -193,10 +181,7 @@ async function connectWebRtcTransport(peer, _roomId, data) {
   return {};
 }
 
-// ICE restart: клиент заметил, что транспорт отвалился (смена сети на
-// телефоне — классика), и хочет поднять ICE заново на новых кандидатах,
-// не пересоздавая транспорт. Возвращаем свежие iceParameters — их клиент
-// передаёт в transport.restartIce() на своей стороне
+// Обновляет ICE без пересоздания транспорта и DTLS (например, при смене сети)
 async function restartIce(peer, _roomId, data) {
   assertJoined(peer);
   const transport = peer.transports.get(data.transportId);

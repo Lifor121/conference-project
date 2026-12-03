@@ -5,7 +5,6 @@ import RoomView from '../components/RoomView.jsx'
 
 export default function RoomPage() {
   const { roomId } = useParams()
-  // null, пока участник не прошёл экран входа
   const [session, setSession] = useState(null)
   const sessionRef = useRef(null)
   sessionRef.current = session
@@ -21,7 +20,7 @@ export default function RoomPage() {
 
   function handleLeave() {
     session.stream?.getTracks().forEach((t) => t.stop())
-    setSession(null) // назад на prejoin — можно войти снова
+    setSession(null)
   }
 
   return <RoomView session={session} onLeave={handleLeave} />

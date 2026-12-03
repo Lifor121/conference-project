@@ -38,14 +38,13 @@ export function useTheme() {
     try {
       localStorage.setItem(THEME_KEY, newTheme)
     } catch {
-      // localStorage unavailable
+      // хранилище может быть заблокировано в приватном режиме
     }
     setThemeState(newTheme)
     applyTheme(newTheme)
   }
 
   function cycleTheme() {
-    // system -> light -> dark -> system
     if (theme === 'system') setTheme('light')
     else if (theme === 'light') setTheme('dark')
     else setTheme('system')

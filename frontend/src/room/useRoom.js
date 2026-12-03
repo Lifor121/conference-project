@@ -18,8 +18,7 @@ const ERROR_TEXT = {
 const JOIN_RETRY_BASE_MS = 1000
 const JOIN_RETRY_MAX_MS = 8000
 
-// produce() висит, пока не завершится ICE/DTLS — при мёртвой сети это
-// «навсегда», и весь авто-реконнект бы встал. Даём щедрый, но конечный срок
+// Конечный таймаут для produce(), иначе при мёртвой сети повиснет авто-реконнект
 const PRODUCE_TIMEOUT_MS = 15000
 
 function withTimeout(promise, ms, label) {
@@ -35,10 +34,7 @@ function withTimeout(promise, ms, label) {
   })
 }
 
-// Стабильный id вкладки: хранится в sessionStorage, переживёт перезагрузку
-// страницы и переключение сети. Сервер по нему опознаёт вернувшегося
-// участника и заменяет старую сессию вместо создания дубля.
-// Между вкладками id разные (sessionStorage не общий).
+// Стабильный peerId на вкладку в sessionStorage — сервер опознает участника после обрыва/F5
 const PEER_ID_KEY = 'pettyconf:peerId'
 
 function getStablePeerId() {
@@ -46,21 +42,20 @@ function getStablePeerId() {
   try {
     id = sessionStorage.getItem(PEER_ID_KEY) || sessionStorage.getItem('vc:peerId')
   } catch {
-    // приватный режим и т.п. — просто сгенерируем новый
+    // приватный режим без доступа к sessionStorage
   }
   if (!id || !/^[A-Za-z0-9_-]{8,64}$/.test(id)) {
     id = crypto.randomUUID?.() ?? `peer-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
     try {
       sessionStorage.setItem(PEER_ID_KEY, id)
     } catch {
-      // не критично: без хранилища просто не сможем «вернуться» тем же id
+      // работаем без сохранения peerId между перезагрузками
     }
   }
   return id
 }
 
-// Проверка поддержки захвата экрана: getDisplayMedia отсутствует
-// или заблокирован в мобильных браузерах (iOS Safari, Android Chrome/Firefox)
+// На мобильных браузерах getDisplayMedia отсутствует или заблокирован
 export function isScreenShareSupported() {
   if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getDisplayMedia) {
     return false
@@ -79,7 +74,6 @@ export function useRoom({ session }) {
   const [error, setError] = useState(null)
   const [remotePeers, setRemotePeers] = useState([])
 
-  // локальное состояние и контролы
   const [audioEnabled, setAudioEnabledState] = useState(session.audioEnabled)
   const [videoEnabled, setVideoEnabledState] = useState(session.videoEnabled)
   const [localVideoTrack, setLocalVideoTrack] = useState(
@@ -91,11 +85,10 @@ export function useRoom({ session }) {
   const [screenEnabled, setScreenEnabled] = useState(false)
   const [localScreenTrack, setLocalScreenTrack] = useState(null)
   const screenEnabledRef = useRef(false)
-  // ref-зеркала: контролы читают актуальное значение без stale-замыканий
+  // ref-зеркала: обработчики читают актуальное значение без stale-замыканий
   const audioEnabledRef = useRef(session.audioEnabled)
   const videoEnabledRef = useRef(session.videoEnabled)
 
-  // шумоподавление DeepFilterNet
   const [deepFilterEnabled, setDeepFilterEnabledState] = useState(() => {
     return session.deepFilterEnabled ?? getSavedDeepFilterEnabled()
   })
@@ -167,22 +160,18 @@ export function useRoom({ session }) {
     recvTransport: null,
     recvTransportPromise: null,
     iceServers: [],
-    producers: new Map(),       // 'webcam:audio' | 'webcam:video' -> Producer
+    producers: new Map(),       // 'webcam:audio' | 'webcam:video' | 'screen:video' -> Producer
     consumers: new Map(),       // consumerId -> { consumer, peerId, key }
-    // сколько раз подряд после обрыва восстанавливались «дёшево» (ICE restart
-    // выживших транспортов): если не помогает — пора в полную пересборку
-    resumeAttempts: 0,
-    extraLocalTracks: new Set(), // треки, полученные уже внутри комнаты
+    resumeAttempts: 0,          // счётчик попыток ICE restart до полной пересборки
+    extraLocalTracks: new Set(),
     rawAudioTrack: session.stream?.getAudioTracks()[0] ?? null,
-    // живые локальные треки для (пере)публикации: getUserMedia не зависит
-    // от сети, треки переживают обрыв и годятся для нового транспорта
+    // Живые локальные треки переживают обрыв сети и перепубликуются на новый транспорт
     activeTracks: {
       audio: session.stream?.getAudioTracks()[0] ?? null,
       video: session.stream?.getVideoTracks()[0] ?? null,
     },
   })
 
-  // регистрируем producer + реакция на выдёргивание устройства
   const watchProducer = useCallback((producer, key) => {
     r.current.producers.set(key, producer)
     producer.on('trackended', () => {
@@ -343,8 +332,8 @@ export function useRoom({ session }) {
         return
       }
       if (audioEnabledRef.current) {
-        producer.pause() // локально: трек гасится, кадры не кодируются
-        await refs.signaling.request('pauseProducer', { producerId: producer.id }) // серверно + нотификация другим
+        producer.pause()
+        await refs.signaling.request('pauseProducer', { producerId: producer.id })
         setAudioEnabled(false)
         if (refs.rawAudioTrack) refs.rawAudioTrack.enabled = false
         if (refs.activeTracks.audio) refs.activeTracks.audio.enabled = false
@@ -404,9 +393,6 @@ export function useRoom({ session }) {
     }
   }
 
-  // Останавливает демонстрацию экрана: закрывает producer на сервере,
-  // останавливает трек и сбрасывает состояние. Вызывается из toggleScreenShare
-  // и из watchProducer (когда пользователь нажал «Остановить» в браузере).
   async function stopScreenShare() {
     const refs = r.current
     const producer = refs.producers.get('screen:video')
@@ -418,7 +404,7 @@ export function useRoom({ session }) {
       try {
         await refs.signaling?.request('pauseProducer', { producerId: producer.id })
       } catch {
-        // signaling мог уже отвалиться — не критично
+        // сокет уже мог закрыться
       }
       producer.close()
     }
@@ -454,7 +440,6 @@ export function useRoom({ session }) {
       }
     } catch (e) {
       if (e.name !== 'NotAllowedError') {
-        // пользователь просто закрыл диалог — не шумим
         console.error('[toggleScreenShare]', e.message)
       }
     }
@@ -465,16 +450,14 @@ export function useRoom({ session }) {
     const refs = r.current
     const peerId = getStablePeerId()
 
-    // producers, о которых узнали до готовности Device — попробуем после
+    // Отложенные producers (пришли до инициализации Device) и защита от дубля consume
     const pendingProducerIds = new Set()
-    const triedProducerIds = new Set() // защита от двойного consume одного producer
+    const triedProducerIds = new Set()
 
-    // защита от гонки переподключений: новый запуск отменяет последствия старого
+    // joinSeq отсекает устаревшие попытки входа при быстрых переподключениях
     let joinSeq = 0
     let joinRetryTimer = 0
     let joinAttempt = 0
-
-    // состояние списка участников
 
     function addPeer(peerId_, displayName) {
       setRemotePeers((prev) =>
@@ -502,8 +485,6 @@ export function useRoom({ session }) {
         ),
       )
     }
-
-    //  приём потоков
 
     function closeRecvTransport() {
       refs.recvTransport?.close()
@@ -582,12 +563,7 @@ export function useRoom({ session }) {
       })
     }
 
-    // --- восстановление медиа без выхода из комнаты ---
-
-    // Полный re-join по живому signaling-соединению: join идемпотентен,
-    // транспорты пересоздаются (сервер сам закрывает старые того же
-    // направления), consumers будут получены заново. Троттлим, чтобы
-    // серверные mediaStalled и клиентские ICE-фэйлы не устроили шторм
+    // Троттлим полный re-join, чтобы mediaStalled и ICE fail не устроили шторм
     let lastFullRecoveryAt = 0
     function scheduleFullRecovery(reason) {
       if (disposed) return
@@ -598,9 +574,7 @@ export function useRoom({ session }) {
       runJoin()
     }
 
-    // Транспорт отвалился (смена сети на телефоне — классика): сперва
-    // пробуем ICE restart — дёшево, тот же транспорт, у остальных участников
-    // ничего не мигает. Не помогло — полный re-join
+    // При обрыве транспорта сначала пробуем ICE restart без пересборки, при неудаче — re-join
     function watchTransport(transport, label) {
       if (typeof transport.restartIce !== 'function') return // старый mediasoup-client
       let recoverTimer = 0
@@ -689,14 +663,11 @@ export function useRoom({ session }) {
           removePeer(data.peerId)
           break
         case 'peerDetached':
-          // участник потерял связь (смена сети) и ещё не вернулся — его
-          // плитка показывает «переподключается…», а не замерший кадр
           setRemotePeers((prev) =>
             prev.map((p) => (p.id === data.peerId ? { ...p, detached: true } : p)),
           )
           break
         case 'peerResumed':
-          // вернулся на новом соединении — снимаем бейдж, медиа оживает
           setRemotePeers((prev) =>
             prev.map((p) => (p.id === data.peerId ? { ...p, detached: false } : p)),
           )
@@ -705,8 +676,6 @@ export function useRoom({ session }) {
           requestConsume(data.producerId)
           break
         case 'producerClosed':
-          // producer закрыт (участник выключил камеру / заменил источник) —
-          // удаляем соответствующий consumer, если он есть
           for (const [id, entry] of [...refs.consumers]) {
             if (entry.consumer.producerId === data.producerId) removeConsumerTrack(id)
           }
@@ -721,17 +690,13 @@ export function useRoom({ session }) {
           removeConsumerTrack(data.consumerId)
           break
         case 'mediaStalled':
-          // сервер не получает наше медиа (сеть сменилась под нами),
-          // а signaling жив — пересобираем транспорты, не выходя из комнаты
+          // Signaling жив, но исходящее медиа не доходит до SFU — пересобираем транспорты
           scheduleFullRecovery('сервер не получает наше медиа')
           break
       }
     }
 
-    // ресинк после восстановления: пока мы были оффлайн, состав участников
-    // и их producers менялся, а уведомления о событиях потерялись вместе с
-    // мёртвым сокетом. Живые тайлы не сбрасываем — убираем только то, чего
-    // больше нет, добавляем недостающее
+    // Синхронизируем список участников после реконнекта без сброса живых видеоплиток
     function reconcilePeers(incoming) {
       const liveProducers = new Map()
       for (const p of incoming) {
@@ -768,20 +733,13 @@ export function useRoom({ session }) {
       }
     }
 
-    // Вход в комнату: join → Device → транспорты → публикация → приём.
-    // Вызывается и при первом входе, и после каждого переподключения —
-    // поэтому всё идемпотентно: старые транспорты/consumers закрываются,
-    // а повторный join на том же соединении сервер считает ретраем.
+    // Идемпотентный вход в комнату (первый вход и повторный при реконнекте)
     async function joinAndPublish(seq) {
-      // 1) вход
       const joined = await refs.signaling.request('join', { displayName: session.displayName })
       if (disposed || seq !== joinSeq) return
       refs.iceServers = joined.iceServers ?? []
 
-      // сервер узнал нас и сохранил сессию (обрыв signaling при смене сети,
-      // вернулись тем же peerId): НЕ пересобираем — оживляем ICE выживших
-      // транспортов и ресинкаем участников. Это в разы дешевле: без нового
-      // DTLS, без re-publish/re-consume, без мигания плиток у остальных
+      // Сессия сохранена на сервере — оживляем выжившие транспорты ICE-рестартом без нового DTLS
       if (joined.resumed) {
         const serverIds = new Set((joined.transports ?? []).map((t) => t.id))
         const survivors = [refs.sendTransport, refs.recvTransport].filter(
@@ -801,8 +759,6 @@ export function useRoom({ session }) {
           setPhaseSafe('joined')
           return
         }
-        // выживших нет (перезагрузка вкладки) либо дешёвые рестарты не
-        // помогают — полная пересборка ниже
       }
 
       setRemotePeers(
@@ -814,7 +770,6 @@ export function useRoom({ session }) {
         })),
       )
 
-      // 2) Device с capabilities роутера — грузится один раз, возможности комнаты не меняются
       if (!refs.device) {
         const device = new Device()
         await device.load({ routerRtpCapabilities: joined.rtpCapabilities })
@@ -822,7 +777,6 @@ export function useRoom({ session }) {
         refs.device = device
       }
 
-      // 3) сбрасываем всё от прошлой сессии (первый вход это тоже спокойно переживает)
       refs.sendTransport?.close()
       refs.sendTransport = null
       closeRecvTransport()
@@ -832,7 +786,6 @@ export function useRoom({ session }) {
       triedProducerIds.clear()
       pendingProducerIds.clear()
 
-      // 4) send-транспорт: параметры с сервера, события — протокол
       const sendTransport = refs.device.createSendTransport(
         await refs.signaling.request('createWebRtcTransport', { direction: 'send' }),
         { iceServers: refs.iceServers },
@@ -858,7 +811,6 @@ export function useRoom({ session }) {
       refs.sendTransport = sendTransport
       watchTransport(sendTransport, 'send')
 
-      // 5) публикация локальных дорожек (живые треки переживают обрыв сети)
       const publishes = []
       let audioTrack = refs.activeTracks.audio
       if (refs.rawAudioTrack && (!pipelineRef.current || pipelineRef.current.rawTrack !== refs.rawAudioTrack)) {
@@ -898,7 +850,6 @@ export function useRoom({ session }) {
       await Promise.all(publishes)
       if (disposed || seq !== joinSeq) return
 
-      // выключенные у участника дорожки сразу подаём как paused
       const pauses = []
       if (audioTrack && !audioEnabledRef.current) {
         pauses.push(refs.signaling.request('pauseProducer', {
@@ -916,13 +867,12 @@ export function useRoom({ session }) {
       refs.resumeAttempts = 0
       setPhaseSafe('joined')
 
-      // 6) потоки тех, кто уже в комнате
       for (const peer of joined.peers) {
         for (const producer of peer.producers ?? []) {
           requestConsume(producer.producerId)
         }
       }
-      // и те, что успели появиться, пока грузился Device
+      // Добираем producers, пришедшие по уведомлению пока грузился Device
       for (const producerId of [...pendingProducerIds]) {
         pendingProducerIds.delete(producerId)
         requestConsume(producerId)
@@ -933,23 +883,18 @@ export function useRoom({ session }) {
       const seq = ++joinSeq
       clearTimeout(joinRetryTimer)
       if (refs.signaling?.terminal) return
-      // восстановление на живом соединении (mediaStalled, ICE restart) —
-      // показываем оверлей, чтобы пользователь видел, что что-то происходит
       if (phaseRef.current === 'joined') setPhaseSafe('reconnecting')
       try {
         await joinAndPublish(seq)
       } catch (e) {
         if (disposed || seq !== joinSeq || refs.signaling?.terminal) return
         if (e.code && ERROR_TEXT[e.code]) {
-          // комната исчезла/закрыта/переполнена — ретраями не лечится
           refs.signaling?.close()
           setPhaseSafe('error')
           setError(ERROR_TEXT[e.code])
           return
         }
-        // сеть ещё не поднялась или транзиентный сбой (например, Firefox
-        // отказывается создавать RTCPeerConnection, пока считает себя offline)
-        // — просто пробуем снова с нарастающей задержкой
+        // Транзиентный сбой сети (например, Firefox в offline не создаёт RTCPeerConnection) — повторяем с backoff
         console.warn('[room] вход не удался, повторим:', e.message)
         joinAttempt += 1
         const delay = Math.min(JOIN_RETRY_BASE_MS * 2 ** (joinAttempt - 1), JOIN_RETRY_MAX_MS)
@@ -958,8 +903,6 @@ export function useRoom({ session }) {
       }
     }
 
-    // подключение: SignalingClient сам переживает обрывы сети,
-    // каждый (пере)подъём соединения заново запускает вход в комнату
     const signaling = new SignalingClient({
       roomId: session.roomId,
       peerId,
@@ -979,29 +922,22 @@ export function useRoom({ session }) {
     })
     refs.signaling = signaling
 
-    // уход со страницы (закрытие вкладки, внешний переход): честно говорим
-    // серверу, что уходим навсегда — он уберёт нас из комнаты сразу, а не
-    // будет держать плитку-призрак весь grace-период. Перезагрузку (F5)
-    // отличаем заранее через Navigation API (Chrome/Edge/Android): после
-    // неё возвращаемся тем же peerId через пару секунд и сервер продолжает
-    // сессию. Где Navigation API нет — считаем, что вернёмся (безопаснее)
+    // При закрытии вкладки шлём явный leave, но при F5 (через Navigation API) сохраняем сессию на grace
     let pageReloading = false
     try {
       window.navigation?.addEventListener?.('navigate', (e) => {
         if (e?.navigationType === 'reload') pageReloading = true
       })
     } catch {
-      // нет Navigation API — любое закрытие считаем «может вернёмся»
+      // Navigation API отсутствует
     }
     const onPageHide = (event) => {
       if (disposed) return
-      // persisted — ушли в bfcache, страница ещё может вернуться как есть
-      if (event.persisted || pageReloading) return
-      refs.signaling?.close() // leave-запрос + close(1000)
+      if (event.persisted || pageReloading) return // bfcache или перезагрузка — сессию не закрываем
+      refs.signaling?.close()
     }
     window.addEventListener('pagehide', onPageHide)
 
-    // cleanup — выполняется при размонтировании (в т.ч. при выходе из комнаты)
     return () => {
       disposed = true
       clearTimeout(joinRetryTimer)
@@ -1015,7 +951,6 @@ export function useRoom({ session }) {
       pipelineRef.current = null
       for (const track of refs.extraLocalTracks) track.stop()
       refs.extraLocalTracks.clear()
-      // остановить демонстрацию экрана, если ещё идёт
       refs.producers.get('screen:video')?.track?.stop?.()
       refs.producers.clear()
       refs.signaling = null

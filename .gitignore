@@ -24,5 +24,14 @@ dist*/
 # Certs
 *.pem
 
-.*
-!.github/
+# Study & review workspace
+MISSION.md
+RESOURCES.md
+NOTES.md
+GLOSSARY.md
+CODE_REVIEW.md
+lessons/
+reference/
+learning-records/
+assets/
+.agents/

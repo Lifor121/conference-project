@@ -5,38 +5,21 @@ module.exports = {
 
   app: {
     maxPeersPerRoom: parseInt(process.env.MAX_PEERS_PER_ROOM || '50', 10),
-    // пустая комната живёт ещё 15с
     roomCloseDelayMs: parseInt(process.env.ROOM_CLOSE_DELAY_MS || '15000', 10),
 
-    // app-level ping: браузерный WebSocket не отдаёт protocol-ping'и наверх,
-    // поэтому сервер дублирует их видимым сообщением — по его тишине клиент
-    // понимает, что соединение мертво (half-open TCP), и не ждёт onclose
+    // Дублирующий JSON-ping для клиентского watchdog (браузер не отдаёт protocol-ping в JS)
     pingIntervalMs: parseInt(process.env.SIGNALING_PING_INTERVAL_MS || '5000', 10),
 
-    // здоровье медиа: как часто опрашивать score producers и после скольких
-    // «мёртвых» тиков подряд (интервалов) слать участнику mediaStalled
     mediaHealthIntervalMs: parseInt(process.env.MEDIA_HEALTH_INTERVAL_MS || '5000', 10),
     mediaStalledTicks: parseInt(process.env.MEDIA_STALLED_TICKS || '2', 10),
 
-    // сколько времени после НЕнамеренного обрыва signaling-сокета (сеть
-    // умерла — close 1006/4001; намеренный выход кодом 1000 убирает
-    // участника сразу, без grace) сервер хранит сессию (транспорты,
-    // producers, consumers): даём шанс вернуться тем же peerId с нового
-    // соединения (смена сети) и оживить медиа ICE-рестартом. 30с с запасом
-    // перекрывают возврат wifi на телефоне (переассоциация радиомодуля
-    // после обрыва мобильной сети занимает 10–30с). Не вернулся —
-    // обычный peerClosed остальным
+    // Grace-период при непреднамеренном обрыве (1006/4001): 30 с перекрывают возврат мобильной сети/Wi-Fi
     peerDetachGraceMs: parseInt(process.env.PEER_DETACH_GRACE_MS || '30000', 10),
 
-    // через сколько молчания участника (обрыв signaling, медиа замерло)
-    // сообщать ОСТАЛЬНЫМ peerDetached — его плитка показывает
-    // «переподключается…» вместо замершего кадра. Короче 5с не нужно:
-    // обычный resume при смене сети укладывается в 1–3с и не должен
-    // мигать бейджем
+    // Задержка перед рассылкой peerDetached: скрывает быстрые переподключения за 1–3 с
     peerDetachNotifyMs: parseInt(process.env.PEER_DETACH_NOTIFY_MS || '5000', 10),
 
-    // время жизни TURN-кредов, выпускаемых при join (REST API coturn).
-    // 6 часов с запасом перекрывают любую встречу; при re-join выпускаются заново
+    // TTL эфемерных TURN-кредов (обновляются при каждом join)
     turnCredTtlSec: parseInt(process.env.TURN_CRED_TTL_SEC || '21600', 10),
   },
 

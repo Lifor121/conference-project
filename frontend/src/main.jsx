@@ -6,7 +6,7 @@ import { applyTheme, getSavedTheme } from './theme.js'
 import HomePage from './pages/HomePage.jsx'
 import RoomPage from './pages/RoomPage.jsx'
 
-// Применяем тему до монтирования, чтобы избежать мерцания
+// Применяем сохранённую тему до первого рендера React
 applyTheme(getSavedTheme())
 
 createRoot(document.getElementById('root')).render(

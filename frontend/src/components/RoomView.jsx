@@ -201,11 +201,11 @@ function AudioSink({ track, volume = 100, muted = false }) {
     return () => {
       el.srcObject = null
       if (sourceRef.current) {
-        try { sourceRef.current.disconnect() } catch { /* ignore */ }
+        try { sourceRef.current.disconnect() } catch { /* уже отключён */ }
         sourceRef.current = null
       }
       if (gainRef.current) {
-        try { gainRef.current.disconnect() } catch { /* ignore */ }
+        try { gainRef.current.disconnect() } catch { /* уже отключён */ }
         gainRef.current = null
       }
       if (ctxRef.current) {
@@ -221,13 +221,12 @@ function AudioSink({ track, volume = 100, muted = false }) {
     const isMuted = Boolean(muted)
 
     if (volume <= 100 && !ctxRef.current) {
-      // Обычная громкость (0–100%) — управляем напрямую через HTML-элемент
       el.volume = Math.max(0, Math.min(1, volume / 100))
       el.muted = isMuted
       return
     }
 
-    // Если потребовалось усиление (>100%), инициализируем Web Audio API (GainNode)
+    // Усиление >100% невозможно через <audio>, поэтому переключаемся на Web Audio GainNode
     if (!ctxRef.current && track) {
       const AudioCtx = window.AudioContext || window.webkitAudioContext
       if (AudioCtx) {
@@ -822,7 +821,6 @@ export default function RoomView({ session, onLeave }) {
 
   return (
     <div className="room-viewport">
-      {/* Шапка звонка */}
       <header className="room-topbar">
         <div className="topbar-left">
           <CatLogo size={26} interactive={false} />
@@ -861,7 +859,6 @@ export default function RoomView({ session, onLeave }) {
         </div>
       </header>
 
-      {/* Основная рабочая область видео */}
       <section className="room-video-stage">
         {activeFocusedId ? (
           <div className="spotlight-layout">
@@ -887,7 +884,6 @@ export default function RoomView({ session, onLeave }) {
         )}
       </section>
 
-      {/* Оверлей начального подключения */}
       {phase === 'connecting' && (
         <div className="room-modal-backdrop">
           <div className="modal-content-card">
@@ -897,7 +893,6 @@ export default function RoomView({ session, onLeave }) {
         </div>
       )}
 
-      {/* Оверлей долгого переподключения */}
       {showReconnectOverlay && (
         <div className="room-modal-backdrop reconnecting">
           <div className="modal-content-card">
@@ -907,7 +902,6 @@ export default function RoomView({ session, onLeave }) {
         </div>
       )}
 
-      {/* Аудио потоки участников */}
       {remotePeers.map((p) => (
         <AudioSink
           key={p.id}
@@ -917,7 +911,6 @@ export default function RoomView({ session, onLeave }) {
         />
       ))}
 
-      {/* Аудио потоки демонстраций экранов (только для просматриваемых) */}
       {remotePeers.map((p) => {
         const screenAudio = p.tracks['screen:audio']
         if (!screenAudio) return null
@@ -933,7 +926,6 @@ export default function RoomView({ session, onLeave }) {
         )
       })}
 
-      {/* Фиксированная нижняя панель управления */}
       <footer className="room-bottom-dock">
         <div className="dock-container">
           <button
@@ -989,7 +981,6 @@ export default function RoomView({ session, onLeave }) {
         </div>
       </footer>
 
-      {/* Контекстное меню по ПКМ */}
       {contextMenu && (
         <TileContextMenu
           menu={contextMenu}
@@ -1018,7 +1009,6 @@ export default function RoomView({ session, onLeave }) {
         />
       )}
 
-      {/* Модальное окно настроек */}
       {settingsOpen && (
         <SettingsModal
           isOpen={settingsOpen}

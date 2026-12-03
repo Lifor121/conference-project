@@ -11,7 +11,7 @@ class Room {
     this.closed = false;
     this._closeTimer = null;
     this._routerPromise = null;
-    this.onClosed = null; // колбэк реестра (rooms.js)
+    this.onClosed = null;
   }
 
   // роутер создаётся один раз; повторные вызовы ждут тот же промис
@@ -44,7 +44,6 @@ class Room {
     console.log(`[room ${this.id}] +peer ${peer.displayName}, участников: ${this.peers.size}`);
   }
 
-  // ищем producer по id среди всех участников
   findProducer(producerId) {
     for (const peer of this.peers.values()) {
       const producer = peer.producers.get(producerId);
@@ -53,13 +52,8 @@ class Room {
     return null;
   }
 
-  // участник вернулся с новым соединением (смена сети, обрыв signaling).
-  // НЕ разрушаем его медиа-сессию, а переносим её новому объекту: транспорты,
-  // producers и consumers живут дальше — вернувшийся клиент оживит их
-  // ICE-рестартом (restartIce), а остальным участникам перестраивать свои
-  // consumer'ы не придётся: с их точки зрения участник никуда не уходил
-  // (никаких peerClosed/newPeer). Старый сокет рвём кодом 4000 ("replaced") —
-  // живая старая вкладка должна остановиться, а не воевать за комнату
+  // Переносим живую медиа-сессию на новое соединение при возврате с тем же peerId:
+  // остальные участники не видят peerClosed/newPeer, а старую вкладку рвём кодом 4000
   adoptSameIdPeer(peer) {
     const existing = this.peers.get(peer.id);
     if (!existing || existing === peer) return false;
@@ -115,14 +109,7 @@ class Room {
     return true;
   }
 
-  // signaling-сокет участника закрылся. Код закрытия отличает намерение:
-  //  - 1000 "leave" — клиент сказал, что уходит навсегда (кнопка «Выйти»,
-  //    закрытие вкладки): grace не нужен, убираем сразу, остальные видят
-  //    peerClosed мгновенно;
-  //  - всё остальное (1006 — сеть умерла без close-фрейма, 4001 — клиент
-  //    пересобирает соединение и вернётся, 1005 — старый клиент) — даём
-  //    peerDetachGraceMs на возвращение тем же peerId (смена сети):
-  //    вернётся — оживит транспорты ICE-рестартом, нет — peerClosed
+  // Код 1000 — намеренный выход без grace-периода; остальные коды (1006/4001) — даём время на возврат
   onPeerSocketClose(peer, code = 1006) {
     if (this.closed) return;
     // сессия уже передана новому соединению (или пира уже нет) — не трогаем
@@ -143,9 +130,7 @@ class Room {
       console.log(`[room ${this.id}] ${peer.displayName} не вернулся за grace-период — закрываем сессию`);
       this.removePeer(peer.id);
     }, config.app.peerDetachGraceMs);
-    // короткие блипы (смена сети, resume за 1–3с) никому не показываем;
-    // отсутствует дольше peerDetachNotifyMs — сообщаем остальным, чтобы
-    // его плитка показывала «переподключается…», а не замерший кадр
+    // Откладываем peerDetached на peerDetachNotifyMs, чтобы быстрые реконнекты не мигали бейджем
     clearTimeout(peer.detachNotifyTimer);
     peer.detachNotifyTimer = setTimeout(() => {
       if (this.closed || this.peers.get(peer.id) !== peer || !peer.detached) return;
@@ -156,14 +141,7 @@ class Room {
     console.log(`[room ${this.id}] связь с ${peer.displayName} потеряна (close ${code}) — ждём возвращения ${config.app.peerDetachGraceMs}мс`);
   }
 
-  // Здоровье исходящего медиа участника. Вызывается интервалом из rooms.js.
-  //
-  // Сценарий: телефон переключил сеть — signaling-сокет выжил (или уже
-  // восстановился), а старый send-транспорт умер: ICE consent истёк,
-  // RTP больше не приходит, у остальных — замороженный кадр. Сам клиент
-  // этого может не замечать. Сервер видит score=0 у всех активных
-  // producers — сообщаем участнику mediaStalled, чтобы тот пересоздал
-  // транспорты (или сделал ICE restart), не покидая комнату.
+  // Выявляем «частично живого» участника: signaling цел, но RTP с его активных producers не доходит (score=0)
   checkMediaHealth() {
     if (this.closed) return;
     for (const peer of this.peers.values()) {

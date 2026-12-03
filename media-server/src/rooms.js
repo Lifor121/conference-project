@@ -1,7 +1,6 @@
 const config = require('./config');
 const { Room } = require('./Room');
 
-// реестр комнат этого процесса
 const rooms = new Map();
 
 async function getOrCreateRoom(roomId, workerPool) {
@@ -12,7 +11,7 @@ async function getOrCreateRoom(roomId, workerPool) {
     room.onClosed = () => rooms.delete(room.id);
     rooms.set(roomId, room);
     await room.init();
-    room.scheduleClose(); // если join не состоится — комната сама исчезнет через roomCloseDelayMs
+    room.scheduleClose(); // если никто не завершит join — закрываем пустую комнату по таймауту
   } else {
     // параллельный join может прийти, пока init() первого ещё не завершился —
     // ждём тот же промис инициализации роутера
@@ -25,7 +24,6 @@ function roomStats() {
   return [...rooms.values()].map((r) => ({ id: r.id, peers: r.peers.size }));
 }
 
-// опрос здоровья медиа во всех комнатах (интервал поднимается в index.js)
 function checkAllRoomsMediaHealth() {
   for (const room of rooms.values()) room.checkMediaHealth();
 }
