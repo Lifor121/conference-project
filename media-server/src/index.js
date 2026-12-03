@@ -8,12 +8,19 @@ const { Peer } = require('./Peer');
 const { handlers } = require('./handlers');
 
 const app = express();
+const LOOPBACK_IPS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+const PING_PAYLOAD = JSON.stringify({ notification: 'ping', data: {} });
 
 app.get('/health', (_req, res) => {
   res.json({ status: 'ok', service: 'media-server' });
 });
 
-app.get('/stats', (_req, res) => {
+app.get('/stats', (req, res) => {
+  // ограничиваем внутреннюю метрику loopback, чтобы не светить комнаты/вокеров наружу
+  if (!LOOPBACK_IPS.has(req.socket?.remoteAddress)) {
+    res.status(403).json({ error: 'Forbidden' });
+    return;
+  }
   res.json({ workers: workerPool.size, rooms: roomStats() });
 });
 
@@ -38,7 +45,7 @@ const heartbeat = setInterval(() => {
 const appPing = setInterval(() => {
   for (const client of wss.clients) {
     if (client.readyState === client.OPEN) {
-      client.send(JSON.stringify({ notification: 'ping', data: {} }));
+      client.send(PING_PAYLOAD);
     }
   }
 }, config.app.pingIntervalMs);
@@ -51,6 +58,13 @@ wss.on('close', () => {
   clearInterval(mediaHealth);
 });
 
+function rejectHandshake(socket, message) {
+  socket.send(JSON.stringify({ notification: 'error', data: { message } }), (err) => {
+    // код 4002 сообщает клиенту об ошибке handshake, чтобы он не уходил в цикл реконнекта
+    if (!err && socket.readyState === socket.OPEN) socket.close(4002, message);
+  });
+}
+
 wss.on('connection', (socket, req) => {
   socket.isAlive = true;
   socket.on('pong', () => { socket.isAlive = true; });
@@ -58,21 +72,26 @@ wss.on('connection', (socket, req) => {
   const roomId = url.searchParams.get('roomId');
   const peerId = url.searchParams.get('peerId');
 
+  let peer = null;
+  // вешаем обработчик error до ранних return, чтобы сброс сокета при отказе не ронял процесс
+  socket.on('error', (err) => {
+    const id = (peer?.id ?? peerId ?? 'unknown').slice(0, 8);
+    console.error(`[ws] socket error peer=${id}: ${err.message}`);
+  });
+
   if (!roomId) {
-    socket.send(JSON.stringify({ notification: 'error', data: { message: 'roomId query param is required' } }));
-    socket.close();
+    rejectHandshake(socket, 'roomId query param is required');
     return;
   }
 
   // стабильный id вкладки: по нему опознаём вернувшегося участника.
   // отсутствует только у старых клиентов — тогда id сгенерируем сами
-  if (peerId && !/^[A-Za-z0-9_-]{8,64}$/.test(peerId)) {
-    socket.send(JSON.stringify({ notification: 'error', data: { message: 'Invalid peerId' } }));
-    socket.close();
+  if (peerId !== null && !/^[A-Za-z0-9_-]{8,64}$/.test(peerId)) {
+    rejectHandshake(socket, 'Invalid peerId');
     return;
   }
 
-  const peer = new Peer({ socket, id: peerId });
+  peer = new Peer({ socket, id: peerId });
   console.log(`[ws] connect peer=${peer.id.slice(0, 8)} room=${roomId}`);
 
   socket.on('message', async (raw) => {
@@ -110,8 +129,6 @@ wss.on('connection', (socket, req) => {
       }
     }
   });
-
-  socket.on('error', (err) => console.error(`[ws] socket error peer=${peer.id.slice(0, 8)}: ${err.message}`));
 });
 
 const start = async () => {
@@ -121,7 +138,11 @@ const start = async () => {
   });
 };
 
-start().catch((err) => {
-  console.error('[media-server] startup failed:', err);
-  process.exit(1);
-});
+if (require.main === module) {
+  start().catch((err) => {
+    console.error('[media-server] startup failed:', err);
+    process.exit(1);
+  });
+}
+
+module.exports = { app, server, wss, start };
