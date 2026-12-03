@@ -15,14 +15,17 @@ class WorkerPool {
       const worker = await mediasoup.createWorker({
         logLevel: config.mediasoup.worker.logLevel,
         logTags: config.mediasoup.worker.logTags,
-        rtcMinPort: config.mediasoup.worker.rtcMinPort,
-        rtcMaxPort: config.mediasoup.worker.rtcMaxPort,
       });
 
       // воркер умер — умираем сами, docker (restart: unless-stopped) поднимет
       worker.on('died', () => {
         console.error(`[mediasoup] worker pid=${worker.pid} died — завершаем процесс`);
         setTimeout(() => process.exit(1), 500);
+      });
+
+      // один WebRtcServer на воркер мультиплексирует все транспорты по ICE ufrag на одном порту
+      worker.appData.webRtcServer = await worker.createWebRtcServer({
+        listenInfos: config.mediasoup.listenInfos,
       });
 
       this.workers.push(worker);
