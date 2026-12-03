@@ -50,11 +50,6 @@ services:
       - pgdata:/var/lib/postgresql/data
     networks: [internal]
 
-  redis:
-    image: redis:7-alpine
-    restart: unless-stopped
-    networks: [internal]
-
 volumes:
   pgdata:
 

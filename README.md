@@ -1,5 +1,5 @@
 # Открытая система видеоконференций
-FastAPI (REST) + Node.js/mediasoup (SFU + signaling) + React + PostgreSQL + Redis + Docker.
+FastAPI (REST) + Node.js/mediasoup (SFU + signaling) + React + PostgreSQL + Docker.
 
 ## Быстрый старт
 ```zsh
