@@ -33,88 +33,235 @@ function saveDisplayName(name) {
   }
 }
 
-export default function PreJoinScreen({ roomId, onJoin }) {
+async function queryPermissionState(name) {
+  try {
+    const status = await navigator.permissions?.query?.({ name })
+    return status?.state ?? null
+  } catch {
+    return null
+  }
+}
+
+function buildAudioConstraints(deviceId, { ideal = false, deepFilter = false } = {}) {
+  return {
+    echoCancellation: true,
+    noiseSuppression: !deepFilter,
+    autoGainControl: true,
+    ...(deviceId ? { deviceId: ideal ? { ideal: deviceId } : { exact: deviceId } } : {}),
+  }
+}
+
+function buildVideoConstraints(deviceId, { ideal = false } = {}) {
+  if (!deviceId) return true
+  return { deviceId: ideal ? { ideal: deviceId } : { exact: deviceId } }
+}
+
+function isTrackLive(track) {
+  return Boolean(track && track.readyState !== 'ended')
+}
+
+export default function PreJoinScreen({ roomId, initialMedia = null, onJoin }) {
   const videoRef = useRef(null)
   const streamRef = useRef(null)
   const handedOffRef = useRef(false)
   const aliveRef = useRef(true)
   const acquireSeqRef = useRef({ audio: 0, video: 0 })
+  const initialMediaRef = useRef(initialMedia)
 
   const getStream = useCallback(() => {
     if (!streamRef.current) streamRef.current = new MediaStream()
     return streamRef.current
   }, [])
 
+  const initialAudioLive = Boolean(initialMedia?.audioEnabled && isTrackLive(initialMedia.audioTrack))
+  const initialVideoLive = Boolean(initialMedia?.videoEnabled && isTrackLive(initialMedia.videoTrack))
+
   const [displayName, setDisplayName] = useState(getSavedDisplayName)
-  const [audio, setAudio] = useState({ status: 'requesting', on: true, error: null })
-  const [video, setVideo] = useState({ status: 'requesting', on: true, error: null })
-  const [selected, setSelected] = useState({ cameraId: '', micId: '' })
+  const [audio, setAudio] = useState(() =>
+    initialMedia
+      ? { status: 'ready', on: initialAudioLive, error: null }
+      : { status: 'requesting', on: true, error: null },
+  )
+  const [video, setVideo] = useState(() =>
+    initialMedia
+      ? { status: 'ready', on: initialVideoLive, error: null }
+      : { status: 'requesting', on: true, error: null },
+  )
+  const [selected, setSelected] = useState(() => ({
+    cameraId: initialMedia?.devices?.cameraId || '',
+    micId: initialMedia?.devices?.micId || '',
+  }))
   const [devices, setDevices] = useState({ cameras: [], mics: [] })
   const [copied, setCopied] = useState(false)
-  const [deepFilter, setDeepFilter] = useState(() => getSavedDeepFilterEnabled())
+  const [deepFilter, setDeepFilter] = useState(
+    () => initialMedia?.deepFilterEnabled ?? getSavedDeepFilterEnabled(),
+  )
   const deepFilterRef = useRef(deepFilter)
   useEffect(() => { deepFilterRef.current = deepFilter }, [deepFilter])
 
-  const acquire = useCallback(async (kind, deviceId) => {
+  const refreshDevices = useCallback(async ({ audioTrack, videoTrack } = {}) => {
+    try {
+      const all = (await navigator.mediaDevices?.enumerateDevices?.()) ?? []
+      if (!aliveRef.current) return
+      setDevices({
+        cameras: all.filter((d) => d.kind === 'videoinput'),
+        mics: all.filter((d) => d.kind === 'audioinput'),
+      })
+      const usedMicId = audioTrack?.getSettings?.()?.deviceId
+      const usedCamId = videoTrack?.getSettings?.()?.deviceId
+      if (usedMicId || usedCamId) {
+        setSelected((prev) => ({
+          micId: usedMicId ?? prev.micId,
+          cameraId: usedCamId ?? prev.cameraId,
+        }))
+      }
+    } catch {
+      // enumerateDevices может быть недоступен в ограниченном окружении
+    }
+  }, [])
+
+  const attachTrack = useCallback((kind, track) => {
+    const stream = getStream()
+    const old = stream.getTracks().find((t) => t.kind === kind)
+    if (old && old !== track) {
+      stream.removeTrack(old)
+      old.stop()
+    }
+    if (!stream.getTracks().includes(track)) stream.addTrack(track)
+    track.enabled = true
+  }, [getStream])
+
+  const acquire = useCallback(async (kind, deviceId, { ideal = false } = {}) => {
     const seq = ++acquireSeqRef.current[kind]
     const setState = kind === 'audio' ? setAudio : setVideo
     setState((s) => ({ ...s, status: 'requesting', error: null }))
     try {
       const constraints =
         kind === 'audio'
-          ? {
-              audio: {
-                echoCancellation: true,
-                noiseSuppression: !deepFilterRef.current,
-                autoGainControl: true,
-                ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
-              },
-            }
-          : { video: deviceId ? { deviceId: { exact: deviceId } } : true }
+          ? { audio: buildAudioConstraints(deviceId, { ideal, deepFilter: deepFilterRef.current }) }
+          : { video: buildVideoConstraints(deviceId, { ideal }) }
       const mediaStream = await navigator.mediaDevices.getUserMedia(constraints)
       const track = mediaStream.getTracks()[0]
-      if (!aliveRef.current || seq !== acquireSeqRef.current[kind]) {
+      if (!aliveRef.current || seq !== acquireSeqRef.current[kind] || !track) {
         mediaStream.getTracks().forEach((t) => t.stop())
         return
       }
 
-      const stream = getStream()
-      const old = stream.getTracks().find((t) => t.kind === kind)
-      if (old) {
-        stream.removeTrack(old)
-        old.stop()
-      }
-      stream.addTrack(track)
-      track.enabled = true
-      setState((s) => ({ ...s, status: 'ready', error: null }))
-
-      const all = await navigator.mediaDevices.enumerateDevices()
-      if (!aliveRef.current || seq !== acquireSeqRef.current[kind]) return
-      setDevices({
-        cameras: all.filter((d) => d.kind === 'videoinput'),
-        mics: all.filter((d) => d.kind === 'audioinput'),
-      })
-      const { deviceId: usedId } = track.getSettings()
-      setSelected((prev) =>
-        kind === 'video'
-          ? { ...prev, cameraId: usedId ?? prev.cameraId }
-          : { ...prev, micId: usedId ?? prev.micId },
-      )
+      attachTrack(kind, track)
+      setState({ status: 'ready', on: true, error: null })
+      await refreshDevices(kind === 'audio' ? { audioTrack: track } : { videoTrack: track })
     } catch (e) {
       if (!aliveRef.current || seq !== acquireSeqRef.current[kind]) return
       if (e.name === 'NotAllowedError') {
-        setState((s) => ({ ...s, status: 'denied' }))
+        setState({ status: 'denied', on: false, error: null })
       } else {
-        setState((s) => ({ ...s, status: 'error', error: `${e.name}: ${e.message}` }))
+        setState({ status: 'error', on: false, error: `${e.name}: ${e.message}` })
       }
     }
-  }, [getStream])
+  }, [attachTrack, refreshDevices])
+
+  const acquireInitial = useCallback(async () => {
+    const [micPerm, camPerm] = await Promise.all([
+      queryPermissionState('microphone'),
+      queryPermissionState('camera'),
+    ])
+    if (!aliveRef.current) return
+
+    const micDenied = micPerm === 'denied'
+    const camDenied = camPerm === 'denied'
+    if (micDenied && camDenied) {
+      setAudio({ status: 'denied', on: false, error: null })
+      setVideo({ status: 'denied', on: false, error: null })
+      return
+    }
+    if (micDenied) {
+      setAudio({ status: 'denied', on: false, error: null })
+      await acquire('video')
+      return
+    }
+    if (camDenied) {
+      setVideo({ status: 'denied', on: false, error: null })
+      await acquire('audio')
+      return
+    }
+
+    // запрашиваем микрофон и камеру одним вызовом, чтобы браузер не показывал два промпта подряд
+    const audioSeq = ++acquireSeqRef.current.audio
+    const videoSeq = ++acquireSeqRef.current.video
+    setAudio((s) => ({ ...s, status: 'requesting', error: null }))
+    setVideo((s) => ({ ...s, status: 'requesting', error: null }))
+    try {
+      const mediaStream = await navigator.mediaDevices.getUserMedia({
+        audio: buildAudioConstraints('', { deepFilter: deepFilterRef.current }),
+        video: true,
+      })
+      if (!aliveRef.current) {
+        mediaStream.getTracks().forEach((t) => t.stop())
+        return
+      }
+      const audioTrack = mediaStream.getAudioTracks()[0] ?? null
+      const videoTrack = mediaStream.getVideoTracks()[0] ?? null
+      let acceptedAudio = null
+      let acceptedVideo = null
+
+      if (audioTrack) {
+        if (audioSeq === acquireSeqRef.current.audio) {
+          attachTrack('audio', audioTrack)
+          setAudio({ status: 'ready', on: true, error: null })
+          acceptedAudio = audioTrack
+        } else {
+          audioTrack.stop()
+        }
+      } else if (audioSeq === acquireSeqRef.current.audio) {
+        setAudio({ status: 'error', on: false, error: 'Микрофон не найден' })
+      }
+
+      if (videoTrack) {
+        if (videoSeq === acquireSeqRef.current.video) {
+          attachTrack('video', videoTrack)
+          setVideo({ status: 'ready', on: true, error: null })
+          acceptedVideo = videoTrack
+        } else {
+          videoTrack.stop()
+        }
+      } else if (videoSeq === acquireSeqRef.current.video) {
+        setVideo({ status: 'error', on: false, error: 'Камера не найдена' })
+      }
+
+      if (acceptedAudio || acceptedVideo) {
+        await refreshDevices({ audioTrack: acceptedAudio, videoTrack: acceptedVideo })
+      }
+    } catch (e) {
+      if (!aliveRef.current) return
+      if (e.name === 'NotAllowedError') {
+        if (audioSeq === acquireSeqRef.current.audio) {
+          setAudio({ status: 'denied', on: false, error: null })
+        }
+        if (videoSeq === acquireSeqRef.current.video) {
+          setVideo({ status: 'denied', on: false, error: null })
+        }
+        return
+      }
+      // если одно из устройств отсутствует или занято — пробуем получить их по отдельности
+      if (audioSeq === acquireSeqRef.current.audio) acquire('audio')
+      if (videoSeq === acquireSeqRef.current.video) acquire('video')
+    }
+  }, [acquire, attachTrack, refreshDevices])
 
   useEffect(() => {
     aliveRef.current = true
-    getStream()
-    acquire('audio')
-    acquire('video')
+    const init = initialMediaRef.current
+    if (init) {
+      // возврат из комнаты: переиспользуем живые треки без повторного getUserMedia
+      const audioTrack = init.audioEnabled && isTrackLive(init.audioTrack) ? init.audioTrack : null
+      const videoTrack = init.videoEnabled && isTrackLive(init.videoTrack) ? init.videoTrack : null
+      if (audioTrack) attachTrack('audio', audioTrack)
+      if (videoTrack) attachTrack('video', videoTrack)
+      refreshDevices({ audioTrack, videoTrack })
+    } else {
+      getStream()
+      acquireInitial()
+    }
     return () => {
       aliveRef.current = false
       if (!handedOffRef.current && streamRef.current) {
@@ -124,19 +271,46 @@ export default function PreJoinScreen({ roomId, onJoin }) {
         }
       }
     }
-  }, [acquire, getStream])
+  }, [acquireInitial, attachTrack, getStream, refreshDevices])
+
+  const isVideoLive = video.status === 'ready' && video.on
+  const isAudioLive = audio.status === 'ready' && audio.on
 
   useEffect(() => {
-    if (videoRef.current && streamRef.current) {
-      videoRef.current.srcObject = streamRef.current
-    }
-  }, [video.status])
+    if (!videoRef.current) return
+    // снимаем srcObject при выключении камеры, чтобы освободить ссылку на остановленный трек
+    videoRef.current.srcObject = isVideoLive ? streamRef.current : null
+  }, [isVideoLive, selected.cameraId])
 
   function toggle(kind) {
-    const track = streamRef.current?.getTracks().find((t) => t.kind === kind)
-    if (!track) return
-    track.enabled = !track.enabled
-    ;(kind === 'audio' ? setAudio : setVideo)((s) => ({ ...s, on: track.enabled }))
+    const isAudio = kind === 'audio'
+    const state = isAudio ? audio : video
+    const setState = isAudio ? setAudio : setVideo
+    if (state.status === 'requesting') return
+    if (state.on) {
+      // отменяем незавершённый захват и останавливаем трек, чтобы физически выключить камеру/микрофон
+      acquireSeqRef.current[kind] += 1
+      const stream = streamRef.current
+      const track = stream?.getTracks().find((t) => t.kind === kind)
+      if (track) {
+        stream.removeTrack(track)
+        track.stop()
+      }
+      setState({ status: 'ready', on: false, error: null })
+    } else {
+      const deviceId = isAudio ? selected.micId : selected.cameraId
+      acquire(kind, deviceId, { ideal: true })
+    }
+  }
+
+  function handleDeviceChange(kind, deviceId) {
+    setSelected((prev) =>
+      kind === 'video' ? { ...prev, cameraId: deviceId } : { ...prev, micId: deviceId },
+    )
+    const isOn = kind === 'audio' ? audio.on : video.on
+    if (isOn) {
+      acquire(kind, deviceId)
+    }
   }
 
   function handleCopyRoomId() {
@@ -166,15 +340,12 @@ export default function PreJoinScreen({ roomId, onJoin }) {
       roomId,
       displayName: name || DEFAULT_NAME,
       stream,
-      audioEnabled: stream.getAudioTracks().length > 0 && audio.on,
-      videoEnabled: stream.getVideoTracks().length > 0 && video.on,
+      audioEnabled: stream.getAudioTracks().some(isTrackLive) && audio.on,
+      videoEnabled: stream.getVideoTracks().some(isTrackLive) && video.on,
       deepFilterEnabled: deepFilter,
       devices: { ...selected },
     })
   }
-
-  const isVideoLive = video.status === 'ready' && video.on
-  const isAudioLive = audio.status === 'ready' && audio.on
 
   return (
     <div className="prejoin-layout">
@@ -222,7 +393,7 @@ export default function PreJoinScreen({ roomId, onJoin }) {
                 type="button"
                 className={`quick-ctl-btn ${isAudioLive ? 'active' : 'muted'}`}
                 onClick={() => toggle('audio')}
-                disabled={audio.status !== 'ready'}
+                disabled={audio.status === 'requesting'}
                 title={isAudioLive ? 'Выключить микрофон' : 'Включить микрофон'}
               >
                 {isAudioLive ? <MicIcon size={20} /> : <MicOffIcon size={20} />}
@@ -231,7 +402,7 @@ export default function PreJoinScreen({ roomId, onJoin }) {
                 type="button"
                 className={`quick-ctl-btn ${isVideoLive ? 'active' : 'muted'}`}
                 onClick={() => toggle('video')}
-                disabled={video.status !== 'ready'}
+                disabled={video.status === 'requesting'}
                 title={isVideoLive ? 'Выключить камеру' : 'Включить камеру'}
               >
                 {isVideoLive ? <VideoIcon size={20} /> : <VideoOffIcon size={20} />}
@@ -270,8 +441,8 @@ export default function PreJoinScreen({ roomId, onJoin }) {
             Микрофон
             <select
               value={selected.micId}
-              disabled={audio.status !== 'ready'}
-              onChange={(e) => acquire('audio', e.target.value)}
+              disabled={audio.status === 'requesting' || (devices.mics.length === 0 && audio.status !== 'ready')}
+              onChange={(e) => handleDeviceChange('audio', e.target.value)}
             >
               {devices.mics.length === 0 ? (
                 <option value="">{audio.status === 'ready' ? 'По умолчанию' : 'Не найден'}</option>
@@ -300,8 +471,8 @@ export default function PreJoinScreen({ roomId, onJoin }) {
             Камера
             <select
               value={selected.cameraId}
-              disabled={video.status !== 'ready'}
-              onChange={(e) => acquire('video', e.target.value)}
+              disabled={video.status === 'requesting' || (devices.cameras.length === 0 && video.status !== 'ready')}
+              onChange={(e) => handleDeviceChange('video', e.target.value)}
             >
               {devices.cameras.length === 0 ? (
                 <option value="">{video.status === 'ready' ? 'По умолчанию' : 'Не найдена'}</option>

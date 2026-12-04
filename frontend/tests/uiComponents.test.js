@@ -274,20 +274,38 @@ describe('UI components (M7 #1–#4)', () => {
       toggleAudio: () => {},
       toggleVideo: () => {},
       toggleScreenShare: () => {},
+      detachMediaForPreJoin: () => ({
+        audioTrack: null,
+        videoTrack: null,
+        audioEnabled: false,
+        videoEnabled: false,
+        deepFilterEnabled: true,
+        devices: { micId: '', cameraId: '' },
+      }),
     }
   })
 
-  it('RoomView enables mic/cam & stop-screen during reconnecting, hides screen:audio, and surfaces autoplay banner (M7 #1–#4)', async () => {
+  it('RoomView enables mic/cam & stop-screen during reconnecting only while active, hides screen:audio, passes detachMediaForPreJoin on leave, and surfaces autoplay banner (M7 #1–#4)', async () => {
     roomMockState.phase = 'connecting'
     const session = { roomId: 'room-12345678', displayName: 'Alice' }
-    const m = harness.mount(() => RoomView({ session, onLeave: () => {} }))
+    let leavePayload = null
+    const handoffObj = {
+      audioTrack: { id: 'a-keep', kind: 'audio', readyState: 'live' },
+      videoTrack: null,
+      audioEnabled: true,
+      videoEnabled: false,
+      deepFilterEnabled: true,
+      devices: { micId: 'mic-1', cameraId: '' },
+    }
+    roomMockState.detachMediaForPreJoin = () => handoffObj
+    const m = harness.mount(() => RoomView({ session, onLeave: (payload) => { leavePayload = payload } }))
 
     const dockBtnsConnecting = findAll(m.tree, (n) => n.type === 'button' && String(n.props?.className || '').includes('dock-btn'))
     assert.equal(dockBtnsConnecting[1].props.disabled, true)
     assert.equal(dockBtnsConnecting[2].props.disabled, true)
     assert.equal(dockBtnsConnecting[3].props.disabled, true)
 
-    // В reconnecting с активной трансляцией: mic, cam и stop-screen активны
+    // В reconnecting с активными микрофоном, камерой и трансляцией: все три можно выключить
     roomMockState.phase = 'reconnecting'
     roomMockState.screenEnabled = true
     m.rerender()
@@ -296,11 +314,18 @@ describe('UI components (M7 #1–#4)', () => {
     assert.equal(dockBtnsReconnActive[2].props.disabled, false)
     assert.equal(dockBtnsReconnActive[3].props.disabled, false)
 
-    // В reconnecting без трансляции: кнопку старта экрана блокируем
+    // В reconnecting с выключенными микрофоном, камерой и экраном: включение блокируем
+    roomMockState.audioEnabled = false
+    roomMockState.videoEnabled = false
     roomMockState.screenEnabled = false
     m.rerender()
     const dockBtnsReconnIdle = findAll(m.tree, (n) => n.type === 'button' && String(n.props?.className || '').includes('dock-btn'))
+    assert.equal(dockBtnsReconnIdle[1].props.disabled, true)
+    assert.equal(dockBtnsReconnIdle[2].props.disabled, true)
     assert.equal(dockBtnsReconnIdle[3].props.disabled, true)
+
+    dockBtnsReconnIdle[4].props.onClick()
+    assert.equal(leavePayload, handoffObj)
 
     // Ленивая плитка экрана рендерится по screenProducerId при tracks['screen:video'] = null, а screen:audio не создаёт <audio>
     roomMockState.phase = 'joined'
@@ -468,20 +493,32 @@ describe('UI components (M7 #1–#4)', () => {
 
     let trackSeq = 0
     const deferredGums = []
+    const makeTrack = (kind) => ({
+      id: `t-${++trackSeq}`,
+      kind,
+      enabled: true,
+      readyState: 'live',
+      stopped: false,
+      stop() { this.stopped = true; this.readyState = 'ended' },
+      getSettings: () => ({ deviceId: kind === 'audio' ? 'mic-1' : 'cam-1' }),
+    })
     Object.defineProperty(globalThis, 'navigator', {
       value: {
         mediaDevices: {
-          enumerateDevices: async () => [],
-          getUserMedia: () => new Promise((resolve) => {
-            const track = {
-              id: `t-${++trackSeq}`,
-              kind: trackSeq % 2 === 1 ? 'audio' : 'video',
-              enabled: true,
-              stopped: false,
-              stop() { this.stopped = true },
-              getSettings: () => ({ deviceId: 'dev-1' }),
-            }
-            deferredGums.push({ track, resolve: () => resolve(new globalThis.MediaStream([track])) })
+          enumerateDevices: async () => [
+            { kind: 'audioinput', deviceId: 'mic-1', label: 'Mic 1' },
+            { kind: 'audioinput', deviceId: 'mic-2', label: 'Mic 2' },
+            { kind: 'videoinput', deviceId: 'cam-1', label: 'Cam 1' },
+          ],
+          getUserMedia: (constraints) => new Promise((resolve) => {
+            const tracks = []
+            if (constraints?.audio) tracks.push(makeTrack('audio'))
+            if (constraints?.video) tracks.push(makeTrack('video'))
+            deferredGums.push({
+              constraints,
+              tracks,
+              resolve: () => resolve(new globalThis.MediaStream(tracks)),
+            })
           }),
         },
       },
@@ -495,20 +532,25 @@ describe('UI components (M7 #1–#4)', () => {
     }))
     await m.flush()
 
-    // Переключение микрофона до завершения первого getUserMedia — первый устаревший трек должен остановиться
+    // Первый вход делает один комбинированный запрос getUserMedia({ audio, video })
+    assert.equal(deferredGums.length, 1)
+    assert.ok(deferredGums[0].constraints.audio)
+    assert.ok(deferredGums[0].constraints.video)
+
+    // Переключение микрофона до завершения первого getUserMedia — устаревший аудио-трек остановится, видео сохранится
     const selectMic = findAll(m.tree, (n) => n.type === 'select')[0]
     selectMic.props.onChange({ target: { value: 'mic-2' } })
-    assert.equal(deferredGums.length, 3)
+    assert.equal(deferredGums.length, 2)
 
-    // Сначала резолвится новый запрос (индекс 2), затем старый (индекс 0) и видео (индекс 1)
-    deferredGums[2].resolve()
-    await m.flush()
-    deferredGums[0].resolve()
+    // Сначала резолвится новый запрос микрофона (индекс 1), затем исходный комбинированный (индекс 0)
     deferredGums[1].resolve()
     await m.flush()
+    deferredGums[0].resolve()
+    await m.flush()
 
-    assert.equal(deferredGums[0].track.stopped, true)
-    assert.equal(deferredGums[2].track.stopped, false)
+    assert.equal(deferredGums[0].tracks[0].stopped, true)
+    assert.equal(deferredGums[0].tracks[1].stopped, false)
+    assert.equal(deferredGums[1].tracks[0].stopped, false)
 
     // Имя при заблокированном localStorage не падает и доходит до onJoin
     const nameInput = findAll(m.tree, (n) => n.type === 'input' && n.props?.placeholder === 'Гость')[0]
@@ -529,12 +571,211 @@ describe('UI components (M7 #1–#4)', () => {
     trackSeq = 0
     deferredGums.length = 0
     const m2 = harness.mount(() => PreJoinScreen({ roomId: 'room-unmount', onJoin: () => {} }))
+    await m2.flush()
     deferredGums[0].resolve()
-    deferredGums[1].resolve()
     await m2.flush()
     m2.unmount()
-    assert.equal(deferredGums[0].track.stopped, true)
-    assert.equal(deferredGums[1].track.stopped, true)
+    assert.equal(deferredGums[0].tracks[0].stopped, true)
+    assert.equal(deferredGums[0].tracks[1].stopped, true)
+  })
+
+  it('PreJoinScreen combines initial permission prompt, handles NotAllowedError without double prompt, and falls back on NotFoundError', async () => {
+    const gumCalls = []
+    let mode = 'not-allowed'
+    const makeTrack = (kind) => ({
+      id: `${kind}-fb`,
+      kind,
+      enabled: true,
+      readyState: 'live',
+      stopped: false,
+      stop() { this.stopped = true; this.readyState = 'ended' },
+      getSettings: () => ({ deviceId: `${kind}-1` }),
+    })
+
+    Object.defineProperty(globalThis, 'navigator', {
+      value: {
+        permissions: { query: async () => ({ state: 'prompt' }) },
+        mediaDevices: {
+          enumerateDevices: async () => [],
+          getUserMedia: async (constraints) => {
+            gumCalls.push(constraints)
+            if (mode === 'not-allowed') {
+              throw Object.assign(new Error('Permission denied'), { name: 'NotAllowedError' })
+            }
+            if (constraints.audio && constraints.video) {
+              throw Object.assign(new Error('No camera'), { name: 'NotFoundError' })
+            }
+            if (constraints.video) {
+              throw Object.assign(new Error('No camera'), { name: 'NotFoundError' })
+            }
+            return new globalThis.MediaStream([makeTrack('audio')])
+          },
+        },
+      },
+      configurable: true,
+    })
+
+    const m1 = harness.mount(() => PreJoinScreen({ roomId: 'room-denied', onJoin: () => {} }))
+    await m1.flush()
+    // NotAllowedError на комбинированном запросе не должен вызывать повторные getUserMedia
+    assert.equal(gumCalls.length, 1)
+    assert.ok(findAll(m1.tree, (n) => textOf(n).includes('Доступ к микрофону запрещён')).length >= 1)
+    assert.ok(findAll(m1.tree, (n) => textOf(n).includes('Доступ к камере запрещён')).length >= 1)
+    m1.unmount()
+
+    // NotFoundError на комбинированном запросе делает fallback на раздельные запросы и сохраняет рабочий микрофон
+    gumCalls.length = 0
+    mode = 'no-camera'
+    let joined = null
+    const m2 = harness.mount(() => PreJoinScreen({ roomId: 'room-fallback', onJoin: (p) => { joined = p } }))
+    await m2.flush()
+    assert.equal(gumCalls.length, 3)
+    findAll(m2.tree, (n) => n.type === 'button' && String(n.props?.className || '').includes('btn-join-room'))[0].props.onClick()
+    assert.equal(joined.audioEnabled, true)
+    assert.equal(joined.videoEnabled, false)
+    m2.unmount()
+  })
+
+  it('PreJoinScreen stops hardware tracks on toggle OFF and re-acquires with ideal deviceId on toggle ON', async () => {
+    const gumCalls = []
+    const tracks = []
+    let seq = 0
+    Object.defineProperty(globalThis, 'navigator', {
+      value: {
+        mediaDevices: {
+          enumerateDevices: async () => [
+            { kind: 'audioinput', deviceId: 'mic-a', label: 'Mic A' },
+            { kind: 'audioinput', deviceId: 'mic-b', label: 'Mic B' },
+            { kind: 'videoinput', deviceId: 'cam-a', label: 'Cam A' },
+            { kind: 'videoinput', deviceId: 'cam-b', label: 'Cam B' },
+          ],
+          getUserMedia: async (constraints) => {
+            gumCalls.push(constraints)
+            const list = []
+            if (constraints.audio) {
+              const id = constraints.audio.deviceId?.exact || constraints.audio.deviceId?.ideal || 'mic-a'
+              const t = {
+                id: `a-${++seq}`,
+                kind: 'audio',
+                enabled: true,
+                readyState: 'live',
+                stopped: false,
+                stop() { this.stopped = true; this.readyState = 'ended' },
+                getSettings: () => ({ deviceId: id }),
+              }
+              tracks.push(t)
+              list.push(t)
+            }
+            if (constraints.video) {
+              const id = constraints.video.deviceId?.exact || constraints.video.deviceId?.ideal || 'cam-a'
+              const t = {
+                id: `v-${++seq}`,
+                kind: 'video',
+                enabled: true,
+                readyState: 'live',
+                stopped: false,
+                stop() { this.stopped = true; this.readyState = 'ended' },
+                getSettings: () => ({ deviceId: id }),
+              }
+              tracks.push(t)
+              list.push(t)
+            }
+            return new globalThis.MediaStream(list)
+          },
+        },
+      },
+      configurable: true,
+    })
+
+    let joined = null
+    const m = harness.mount(() => PreJoinScreen({ roomId: 'room-toggle', onJoin: (p) => { joined = p } }))
+    await m.flush()
+
+    const [initialAudio, initialVideo] = tracks
+    assert.equal(gumCalls.length, 1)
+
+    // Выключаем микрофон и камеру — оба трека должны физически остановиться
+    const quickBtns = () => findAll(m.tree, (n) => n.type === 'button' && String(n.props?.className || '').includes('quick-ctl-btn'))
+    quickBtns()[0].props.onClick()
+    quickBtns()[1].props.onClick()
+    await m.flush()
+
+    assert.equal(initialAudio.stopped, true)
+    assert.equal(initialVideo.stopped, true)
+    assert.equal(gumCalls.length, 1)
+
+    // Смена устройства при выключенной камере не должна запускать getUserMedia
+    const camSelect = findAll(m.tree, (n) => n.type === 'select')[1]
+    camSelect.props.onChange({ target: { value: 'cam-b' } })
+    await m.flush()
+    assert.equal(gumCalls.length, 1)
+
+    // Повторное включение камеры запрашивает только video с ideal deviceId
+    quickBtns()[1].props.onClick()
+    await m.flush()
+    assert.equal(gumCalls.length, 2)
+    assert.deepEqual(gumCalls[1], { video: { deviceId: { ideal: 'cam-b' } } })
+
+    // Вход с выключенным микрофоном и включённой камерой
+    findAll(m.tree, (n) => n.type === 'button' && String(n.props?.className || '').includes('btn-join-room'))[0].props.onClick()
+    assert.equal(joined.audioEnabled, false)
+    assert.equal(joined.videoEnabled, true)
+    assert.equal(joined.stream.getAudioTracks().length, 0)
+    assert.equal(joined.stream.getVideoTracks().length, 1)
+    assert.equal(joined.devices.cameraId, 'cam-b')
+    m.unmount()
+  })
+
+  it('PreJoinScreen reuses initialMedia when returning from room without calling getUserMedia', async () => {
+    const gumCalls = []
+    Object.defineProperty(globalThis, 'navigator', {
+      value: {
+        mediaDevices: {
+          enumerateDevices: async () => [
+            { kind: 'audioinput', deviceId: 'mic-1', label: 'Mic 1' },
+            { kind: 'videoinput', deviceId: 'cam-1', label: 'Cam 1' },
+          ],
+          getUserMedia: async (c) => {
+            gumCalls.push(c)
+            return new globalThis.MediaStream()
+          },
+        },
+      },
+      configurable: true,
+    })
+
+    const keptAudio = {
+      id: 'kept-a',
+      kind: 'audio',
+      enabled: true,
+      readyState: 'live',
+      stopped: false,
+      stop() { this.stopped = true; this.readyState = 'ended' },
+      getSettings: () => ({ deviceId: 'mic-1' }),
+    }
+    let joined = null
+    const m = harness.mount(() => PreJoinScreen({
+      roomId: 'room-return',
+      initialMedia: {
+        audioTrack: keptAudio,
+        videoTrack: null,
+        audioEnabled: true,
+        videoEnabled: false,
+        deepFilterEnabled: false,
+        devices: { micId: 'mic-1', cameraId: 'cam-1' },
+      },
+      onJoin: (p) => { joined = p },
+    }))
+    await m.flush()
+
+    assert.equal(gumCalls.length, 0)
+    findAll(m.tree, (n) => n.type === 'button' && String(n.props?.className || '').includes('btn-join-room'))[0].props.onClick()
+    assert.equal(joined.audioEnabled, true)
+    assert.equal(joined.videoEnabled, false)
+    assert.deepEqual(joined.stream.getAudioTracks(), [keptAudio])
+    assert.equal(joined.deepFilterEnabled, false)
+    assert.deepEqual(joined.devices, { micId: 'mic-1', cameraId: 'cam-1' })
+    m.unmount()
   })
 
   it('SettingsModal catches rejected onSelectMic/onSelectCamera without unhandledRejection and renders alert', async () => {

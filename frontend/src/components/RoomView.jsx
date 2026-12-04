@@ -546,7 +546,12 @@ export default function RoomView({ session, onLeave }) {
     toggleAudio,
     toggleVideo,
     toggleScreenShare,
+    detachMediaForPreJoin,
   } = useRoom({ session })
+
+  const handleLeave = useCallback(() => {
+    onLeave(detachMediaForPreJoin?.())
+  }, [onLeave, detachMediaForPreJoin])
 
   const { theme, setTheme } = useTheme()
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -753,7 +758,7 @@ export default function RoomView({ session, onLeave }) {
           <div className="error-icon-circle">!</div>
           <h2>Ошибка подключения</h2>
           <p className="error-desc">{error}</p>
-          <button className="primary" onClick={onLeave}>
+          <button className="primary" onClick={handleLeave}>
             Вернуться на главную
           </button>
         </div>
@@ -880,7 +885,7 @@ export default function RoomView({ session, onLeave }) {
             type="button"
             className={`dock-btn ${audioEnabled ? 'active' : 'danger-state'}`}
             onClick={toggleAudio}
-            disabled={phase === 'connecting'}
+            disabled={phase === 'connecting' || (phase === 'reconnecting' && !audioEnabled)}
             title={audioEnabled ? 'Выключить микрофон' : 'Включить микрофон'}
           >
             {audioEnabled ? <MicIcon size={22} /> : <MicOffIcon size={22} />}
@@ -890,7 +895,7 @@ export default function RoomView({ session, onLeave }) {
             type="button"
             className={`dock-btn ${videoEnabled ? 'active' : 'danger-state'}`}
             onClick={toggleVideo}
-            disabled={phase === 'connecting'}
+            disabled={phase === 'connecting' || (phase === 'reconnecting' && !videoEnabled)}
             title={videoEnabled ? 'Выключить камеру' : 'Включить камеру'}
           >
             {videoEnabled ? <VideoIcon size={22} /> : <VideoOffIcon size={22} />}
@@ -911,7 +916,7 @@ export default function RoomView({ session, onLeave }) {
           <button
             type="button"
             className="dock-btn leave-action"
-            onClick={onLeave}
+            onClick={handleLeave}
             title="Покинуть встречу"
           >
             <LeaveIcon size={22} />
