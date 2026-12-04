@@ -140,8 +140,9 @@ function createHookHarness() {
   return { reactMock, mount, mountEffectOnlyKeepRefs, unmountEffectsOnly, flush }
 }
 
-class FakeTrack {
+class FakeTrack extends EventTarget {
   constructor(kind, id = `${kind}-${++FakeTrack.seq}`) {
+    super()
     this.kind = kind
     this.id = id
     this.readyState = 'live'
@@ -299,7 +300,9 @@ mock.module('mediasoup-client', {
         this.rtpCapabilities = { codecs: [] }
         testEnv.lastDevice = this
       }
-      async load() {}
+      async load(opts) {
+        return testEnv.onDeviceLoad?.(opts)
+      }
       createSendTransport(...args) {
         testEnv.sendTransportArgs.push(args)
         const t = new FakeTransport(
@@ -331,10 +334,15 @@ mock.module('../src/signaling/SignalingClient.js', {
         this.opts = opts
         this.terminal = false
         this.closed = false
+        this.closedByUs = false
+        this.status = 'connecting'
         this.requests = []
         testEnv.signalingInstances.push(this)
         queueMicrotask(() => {
-          if (!this.closed) opts.onOpen?.()
+          if (!this.closed) {
+            this.status = 'open'
+            opts.onOpen?.()
+          }
         })
       }
       async request(method, data) {
@@ -343,7 +351,9 @@ mock.module('../src/signaling/SignalingClient.js', {
       }
       close() {
         this.closed = true
+        this.closedByUs = true
         this.terminal = true
+        this.status = 'closed'
       }
     },
   },
@@ -415,6 +425,7 @@ function resetEnv() {
     pipelines: [],
     savedDeepFilter: false,
     onCreatePipeline: null,
+    onDeviceLoad: null,
     getUserMediaCalls: [],
     getDisplayMediaCalls: [],
     onGetUserMedia: async (constraints) => {
@@ -1699,5 +1710,2018 @@ describe('useRoom', () => {
     assert.equal(pendingScreen.stopped, true)
     assert.equal(testEnv.sendTransports[1].producers.length, 0)
     assert.equal(hook2.current.screenEnabled, false)
+  })
+
+  it('lazily consumes screen:video only on watchScreen and reuses paused consumer across unwatch/watch (M7 #1)', async (t) => {
+    const consumeCalls = []
+    const createdConsumers = []
+    testEnv.onConsume = async (_tr, opts) => {
+      const c = new FakeConsumer({
+        id: opts.id,
+        producerId: opts.producerId,
+        kind: opts.kind,
+        track: new FakeTrack(opts.kind, `rem-${opts.producerId}`),
+      })
+      createdConsumers.push(c)
+      return c
+    }
+    testEnv.onSignalingRequest = async (method, data) => {
+      if (method === 'join') {
+        return {
+          resumed: false,
+          iceServers: [],
+          rtpCapabilities: { codecs: [] },
+          peers: [
+            {
+              id: 'p2',
+              displayName: 'Bob',
+              producers: [
+                { producerId: 'cam-2', kind: 'video', source: 'webcam', paused: false },
+                { producerId: 'scr-2', kind: 'video', source: 'screen', paused: false },
+              ],
+            },
+          ],
+        }
+      }
+      if (method === 'createWebRtcTransport') {
+        return { id: `tr-${data.direction}`, iceParameters: {}, iceCandidates: [], dtlsParameters: {} }
+      }
+      if (method === 'consume') {
+        consumeCalls.push(data.producerId)
+        const isScr = data.producerId.startsWith('scr-')
+        return {
+          id: `c-${data.producerId}`,
+          producerId: data.producerId,
+          peerId: isScr ? (data.producerId === 'scr-2' ? 'p2' : 'p3') : 'p2',
+          kind: 'video',
+          source: isScr ? 'screen' : 'webcam',
+          rtpParameters: {},
+          producerPaused: false,
+        }
+      }
+      return {}
+    }
+
+    const session = { roomId: 'r-lazy', displayName: 'Alice', audioEnabled: false, videoEnabled: false, stream: null }
+    const hook = harness.mount(() => useRoom({ session }))
+    t.after(() => hook.unmount())
+    await hook.flush()
+
+    const sig = testEnv.signalingInstances[0]
+    // При входе потребляется только webcam:video, screen:video не потребляется
+    assert.deepEqual(consumeCalls, ['cam-2'])
+    assert.equal(hook.current.remotePeers[0].screenProducerId, 'scr-2')
+    assert.equal(hook.current.remotePeers[0].tracks['screen:video'], undefined)
+    assert.equal(hook.current.watchedScreens.size, 0)
+
+    // Живое уведомление newProducer для screen:video также не запускает consume
+    sig.opts.onNotification('newPeer', { peerId: 'p3', displayName: 'Carol' })
+    sig.opts.onNotification('newProducer', { peerId: 'p3', producerId: 'scr-3', kind: 'video', source: 'screen' })
+    await hook.flush()
+    assert.deepEqual(consumeCalls, ['cam-2'])
+    assert.equal(hook.current.remotePeers[1].screenProducerId, 'scr-3')
+
+    // Клик «Смотреть стрим» запускает consume + resumeConsumer для p2
+    await hook.current.watchScreen('p2')
+    await hook.flush()
+    assert.deepEqual(consumeCalls, ['cam-2', 'scr-2'])
+    assert.equal(hook.current.watchedScreens.has('p2'), true)
+    assert.ok(hook.current.remotePeers[0].tracks['screen:video'])
+
+    // «Прекратить просмотр» ставит consumer на паузу и шлёт pauseConsumer, сохраняя screenProducerId
+    await hook.current.unwatchScreen('p2')
+    await hook.flush()
+    assert.equal(hook.current.watchedScreens.has('p2'), false)
+    assert.equal(hook.current.remotePeers[0].tracks['screen:video'], null)
+    assert.equal(hook.current.remotePeers[0].screenProducerId, 'scr-2')
+    assert.equal(createdConsumers[1].paused, true)
+    assert.ok(sig.requests.some((r) => r.method === 'pauseConsumer' && r.data.consumerId === 'c-scr-2'))
+
+    // Повторный «Смотреть стрим» переиспользует существующий consumer без нового consume
+    await hook.current.watchScreen('p2')
+    await hook.flush()
+    assert.deepEqual(consumeCalls, ['cam-2', 'scr-2'])
+    assert.equal(createdConsumers[1].paused, false)
+    assert.ok(hook.current.remotePeers[0].tracks['screen:video'])
+  })
+
+  it('handles unwatchScreen races, reconnect userPaused isolation, producerClosed, and peerClosed (M7 #1)', async (t) => {
+    const createdConsumers = []
+    let resolveResumeScreen
+    let failPauseOnce = false
+    let joinCount = 0
+
+    testEnv.onConsume = async (_tr, opts) => {
+      const c = new FakeConsumer({
+        id: opts.id,
+        producerId: opts.producerId,
+        kind: opts.kind,
+        track: new FakeTrack(opts.kind, `rem-${opts.producerId}`),
+      })
+      createdConsumers.push(c)
+      return c
+    }
+    testEnv.onSignalingRequest = async (method, data) => {
+      if (method === 'join') {
+        joinCount += 1
+        return {
+          resumed: joinCount > 1,
+          transports: joinCount > 1 ? [{ id: 'tr-recv' }] : undefined,
+          iceServers: [],
+          rtpCapabilities: { codecs: [] },
+          peers: [
+            {
+              id: 'p2',
+              displayName: 'Bob',
+              producers: [{ producerId: 'scr-2', kind: 'video', source: 'screen', paused: false }],
+            },
+            {
+              id: 'p3',
+              displayName: 'Carol',
+              producers: [{ producerId: 'scr-3', kind: 'video', source: 'screen', paused: false }],
+            },
+          ],
+        }
+      }
+      if (method === 'createWebRtcTransport') {
+        return { id: `tr-${data.direction}`, iceParameters: {}, iceCandidates: [], dtlsParameters: {} }
+      }
+      if (method === 'consume') {
+        return {
+          id: `c-${data.producerId}`,
+          producerId: data.producerId,
+          peerId: data.producerId === 'scr-2' ? 'p2' : 'p3',
+          kind: 'video',
+          source: 'screen',
+          rtpParameters: {},
+          producerPaused: false,
+        }
+      }
+      if (method === 'resumeConsumer' && data.consumerId === 'c-scr-2') {
+        return new Promise((res) => { resolveResumeScreen = res })
+      }
+      if (method === 'pauseConsumer' && failPauseOnce) {
+        failPauseOnce = false
+        throw new Error('offline')
+      }
+      return {}
+    }
+
+    const session = { roomId: 'r-lazy-race', displayName: 'Alice', audioEnabled: false, videoEnabled: false, stream: null }
+    const hook = harness.mount(() => useRoom({ session }))
+    t.after(() => hook.unmount())
+    await hook.flush()
+
+    const sig = testEnv.signalingInstances[0]
+    // 1. unwatchScreen пока resumeConsumer ещё в пути -> после ответа consumer остаётся на паузе
+    const watchP = hook.current.watchScreen('p2')
+    await hook.flush()
+    assert.ok(resolveResumeScreen)
+
+    failPauseOnce = true
+    await hook.current.unwatchScreen('p2')
+    resolveResumeScreen({})
+    await watchP
+    await hook.flush()
+
+    assert.equal(createdConsumers[0].paused, true)
+    assert.equal(hook.current.remotePeers[0].tracks['screen:video'], null)
+
+    // 2. producerResumed не снимает пользовательскую паузу
+    sig.opts.onNotification('producerPaused', { producerId: 'scr-2' })
+    sig.opts.onNotification('producerResumed', { producerId: 'scr-2' })
+    await hook.flush()
+    assert.equal(createdConsumers[0].paused, true)
+    assert.equal(hook.current.remotePeers[0].tracks['screen:video'], null)
+
+    // 3. reconcilePeers (resumed=true) не снимает userPaused даже при prod.paused=false на сервере
+    sig.opts.onOpen()
+    await hook.flush()
+    assert.equal(createdConsumers[0].paused, true)
+    assert.equal(hook.current.remotePeers[0].tracks['screen:video'], null)
+
+    // 4. producerClosed очищает screenProducerId даже если экран p3 никогда не смотрели
+    assert.equal(hook.current.remotePeers[1].screenProducerId, 'scr-3')
+    sig.opts.onNotification('producerClosed', { producerId: 'scr-3' })
+    await hook.flush()
+    assert.equal(hook.current.remotePeers[1].screenProducerId, null)
+
+    // 5. peerClosed очищает watchedScreens и удаляет участника
+    sig.opts.onNotification('peerClosed', { peerId: 'p2' })
+    await hook.flush()
+    assert.equal(hook.current.watchedScreens.has('p2'), false)
+    assert.equal(hook.current.remotePeers.length, 1)
+  })
+
+  it('keeps local mic/cam/stop-screen responsive during reconnecting and flushes on resumed (M7 #3)', async (t) => {
+    let joinCount = 0
+    testEnv.onSignalingRequest = async (method, data) => {
+      if (method === 'join') {
+        joinCount += 1
+        return {
+          resumed: joinCount > 1,
+          transports: joinCount > 1 ? [{ id: 'tr-send' }] : undefined,
+          iceServers: [],
+          rtpCapabilities: { codecs: [] },
+          peers: [],
+        }
+      }
+      if (method === 'createWebRtcTransport') {
+        return { id: `tr-${data.direction}`, iceParameters: {}, iceCandidates: [], dtlsParameters: {} }
+      }
+      return {}
+    }
+
+    const rawAudio = new FakeTrack('audio', 'mic-reconn')
+    const rawVideo = new FakeTrack('video', 'cam-reconn')
+    const session = {
+      roomId: 'r-reconn-ctl',
+      displayName: 'Alice',
+      audioEnabled: true,
+      videoEnabled: true,
+      stream: new FakeStream([rawAudio, rawVideo]),
+    }
+    const hook = harness.mount(() => useRoom({ session }))
+    t.after(() => hook.unmount())
+    await hook.flush()
+
+    await hook.current.toggleScreenShare()
+    await hook.flush()
+    assert.equal(hook.current.screenEnabled, true)
+
+    const sig = testEnv.signalingInstances[0]
+    const sendTr = testEnv.sendTransports[0]
+    const audioProd = sendTr.producers[0]
+    const videoProd = sendTr.producers[1]
+    const screenProd = sendTr.producers[2]
+
+    // Переходим в reconnecting с оборванным сигналингом
+    sig.status = 'reconnecting'
+    sig.opts.onStatusChange('reconnecting')
+    await hook.flush()
+    assert.equal(hook.current.phase, 'reconnecting')
+
+    const reqBefore = sig.requests.length
+    // Локальное переключение работает синхронно без ожидания сети
+    await hook.current.toggleAudio()
+    await hook.current.toggleVideo()
+    await hook.current.toggleScreenShare()
+    await hook.flush()
+
+    assert.equal(hook.current.audioEnabled, false)
+    assert.equal(hook.current.videoEnabled, false)
+    assert.equal(hook.current.screenEnabled, false)
+    assert.equal(audioProd.paused, true)
+    assert.equal(videoProd.paused, true)
+    assert.equal(rawAudio.enabled, false)
+    assert.equal(sig.requests.length, reqBefore)
+
+    // После resumed=true отложенные pauseProducer и closeProducer отправляются на сервер
+    sig.status = 'open'
+    sig.opts.onOpen()
+    await hook.flush()
+    assert.equal(hook.current.phase, 'joined')
+    assert.ok(sig.requests.some((r) => r.method === 'pauseProducer' && r.data.producerId === audioProd.id))
+    assert.ok(sig.requests.some((r) => r.method === 'pauseProducer' && r.data.producerId === videoProd.id))
+    assert.ok(sig.requests.some((r) => r.method === 'closeProducer' && r.data.producerId === screenProd.id))
+
+    // toggleAudio/toggleVideo без продюсера в reconnecting не вызывают getUserMedia
+    hook.unmount()
+    resetEnv()
+    const sessionNoProd = { roomId: 'r-no-prod', displayName: 'Alice', audioEnabled: false, videoEnabled: false, stream: null }
+    const hookNoProd = harness.mount(() => useRoom({ session: sessionNoProd }))
+    t.after(() => hookNoProd.unmount())
+    await hookNoProd.flush()
+    const sig2 = testEnv.signalingInstances[0]
+    sig2.status = 'reconnecting'
+    sig2.opts.onStatusChange('reconnecting')
+    await hookNoProd.flush()
+    await hookNoProd.current.toggleAudio()
+    await hookNoProd.current.toggleVideo()
+    assert.equal(testEnv.getUserMediaCalls.length, 0)
+  })
+
+  it('transitions from connecting to error on terminal 4002 close, ignoring closedByUs (M7 #3 / 4002)', async (t) => {
+    let customSig
+    const session = { roomId: 'r-4002', displayName: 'Alice', audioEnabled: false, videoEnabled: false, stream: null }
+
+    // Не открываем сокет автоматически — имитируем отказ рукопожатия 4002 до join
+    const hook = harness.mount(() => useRoom({ session }))
+    t.after(() => hook.unmount())
+    customSig = testEnv.signalingInstances[0]
+    customSig.closed = true // отменяем запланированный onOpen из конструктора мока
+    customSig.closedByUs = false
+    customSig.opts.onNotification('error', { message: 'Некорректный идентификатор участника' })
+    customSig.opts.onStatusChange('closed')
+    await hook.flush()
+
+    assert.equal(hook.current.phase, 'error')
+    assert.equal(hook.current.error, 'Некорректный идентификатор участника')
+
+    // Закрытие по нашей инициативе (closedByUs=true) не должно переводить в error
+    resetEnv()
+    const hook2 = harness.mount(() => useRoom({ session }))
+    t.after(() => hook2.unmount())
+    const sig2 = testEnv.signalingInstances[0]
+    sig2.closed = true
+    sig2.closedByUs = true
+    sig2.opts.onStatusChange('closed')
+    await hook2.flush()
+    assert.equal(hook2.current.phase, 'connecting')
+  })
+
+  it('defers newProducer and watchScreen during device.load() and drains only active watched screens after ready (M7 #1 / Probe 1.6)', async (t) => {
+    const consumeCalls = []
+    let resolveLoad
+    testEnv.onDeviceLoad = () => new Promise((res) => { resolveLoad = res })
+    testEnv.onSignalingRequest = async (method, data) => {
+      if (method === 'join') {
+        return { resumed: false, iceServers: [], rtpCapabilities: { codecs: [] }, peers: [] }
+      }
+      if (method === 'createWebRtcTransport') {
+        return { id: `tr-${data.direction}`, iceParameters: {}, iceCandidates: [], dtlsParameters: {} }
+      }
+      if (method === 'consume') {
+        consumeCalls.push(data.producerId)
+        const isScr = data.producerId.startsWith('scr-')
+        const peerId = data.producerId.endsWith('-3') ? 'p3' : 'p2'
+        return {
+          id: `c-${data.producerId}`,
+          producerId: data.producerId,
+          peerId,
+          kind: 'video',
+          source: isScr ? 'screen' : 'webcam',
+          rtpParameters: {},
+          producerPaused: false,
+        }
+      }
+      return {}
+    }
+
+    const session = { roomId: 'r-probe-16', displayName: 'Alice', audioEnabled: false, videoEnabled: false, stream: null }
+    const hook = harness.mount(() => useRoom({ session }))
+    t.after(() => hook.unmount())
+    await hook.flush(10)
+    assert.equal(typeof resolveLoad, 'function')
+
+    const sig = testEnv.signalingInstances[0]
+    // Пока Device ещё грузится, приходят newProducer и клик «Смотреть стрим»
+    sig.opts.onNotification('newPeer', { peerId: 'p2', displayName: 'Bob' })
+    sig.opts.onNotification('newProducer', { peerId: 'p2', producerId: 'cam-2', kind: 'video', source: 'webcam' })
+    sig.opts.onNotification('newProducer', { peerId: 'p2', producerId: 'scr-2', kind: 'video', source: 'screen' })
+    sig.opts.onNotification('newPeer', { peerId: 'p3', displayName: 'Carol' })
+    sig.opts.onNotification('newProducer', { peerId: 'p3', producerId: 'scr-3', kind: 'video', source: 'screen' })
+    await hook.flush(5)
+
+    await hook.current.watchScreen('p2')
+    await hook.current.watchScreen('p3')
+    await hook.current.unwatchScreen('p3')
+    assert.deepEqual(consumeCalls, [])
+
+    resolveLoad()
+    await hook.flush()
+
+    assert.deepEqual(consumeCalls, ['cam-2', 'scr-2'])
+    assert.ok(hook.current.remotePeers[0].tracks['webcam:video'])
+    assert.ok(hook.current.remotePeers[0].tracks['screen:video'])
+    assert.equal(hook.current.remotePeers[1].screenProducerId, 'scr-3')
+    assert.equal(hook.current.remotePeers[1].tracks['screen:video'], null)
+  })
+
+  it('drops stale in-flight screen:video consume after producerClosed without resurrecting screenProducerId (M7 #1 / Probe 1.7)', async (t) => {
+    const createdConsumers = []
+    let resolveConsume
+    testEnv.onConsume = async (_tr, opts) => {
+      const c = new FakeConsumer({
+        id: opts.id,
+        producerId: opts.producerId,
+        kind: opts.kind,
+        track: new FakeTrack(opts.kind, `rem-${opts.producerId}`),
+      })
+      createdConsumers.push(c)
+      return c
+    }
+    testEnv.onSignalingRequest = async (method, data) => {
+      if (method === 'join') {
+        return {
+          resumed: false,
+          iceServers: [],
+          rtpCapabilities: { codecs: [] },
+          peers: [{
+            id: 'p2',
+            displayName: 'Bob',
+            producers: [{ producerId: 'scr-2', kind: 'video', source: 'screen', paused: false }],
+          }],
+        }
+      }
+      if (method === 'createWebRtcTransport') {
+        return { id: `tr-${data.direction}`, iceParameters: {}, iceCandidates: [], dtlsParameters: {} }
+      }
+      if (method === 'consume') {
+        return new Promise((res) => {
+          resolveConsume = () => res({
+            id: 'c-scr-2',
+            producerId: data.producerId,
+            peerId: 'p2',
+            kind: 'video',
+            source: 'screen',
+            rtpParameters: {},
+            producerPaused: false,
+          })
+        })
+      }
+      return {}
+    }
+
+    const session = { roomId: 'r-probe-17', displayName: 'Alice', audioEnabled: false, videoEnabled: false, stream: null }
+    const hook = harness.mount(() => useRoom({ session }))
+    t.after(() => hook.unmount())
+    await hook.flush()
+
+    const watchP = hook.current.watchScreen('p2')
+    await hook.flush(5)
+    assert.equal(typeof resolveConsume, 'function')
+
+    const sig = testEnv.signalingInstances[0]
+    sig.opts.onNotification('producerClosed', { producerId: 'scr-2' })
+    await hook.flush(5)
+    assert.equal(hook.current.remotePeers[0].screenProducerId, null)
+
+    resolveConsume()
+    await watchP
+    await hook.flush()
+
+    assert.equal(createdConsumers.length, 1)
+    assert.equal(createdConsumers[0].closed, true)
+    assert.equal(hook.current.remotePeers[0].screenProducerId, null)
+    assert.equal(hook.current.remotePeers[0].tracks['screen:video'], null)
+    assert.equal(hook.current.watchedScreens.has('p2'), false)
+    assert.equal(sig.requests.filter((r) => r.method === 'resumeConsumer').length, 0)
+  })
+
+  it('drops stale in-flight screen:video consume after replacement newProducer without overwriting newer screenProducerId (M7 #1 / Probe 1.8)', async (t) => {
+    const createdConsumers = []
+    let resolveStaleConsume
+    testEnv.onConsume = async (_tr, opts) => {
+      const c = new FakeConsumer({
+        id: opts.id,
+        producerId: opts.producerId,
+        kind: opts.kind,
+        track: new FakeTrack(opts.kind, `rem-${opts.producerId}`),
+      })
+      createdConsumers.push(c)
+      return c
+    }
+    testEnv.onSignalingRequest = async (method, data) => {
+      if (method === 'join') {
+        return {
+          resumed: false,
+          iceServers: [],
+          rtpCapabilities: { codecs: [] },
+          peers: [{
+            id: 'p2',
+            displayName: 'Bob',
+            producers: [{ producerId: 'scr-2', kind: 'video', source: 'screen', paused: false }],
+          }],
+        }
+      }
+      if (method === 'createWebRtcTransport') {
+        return { id: `tr-${data.direction}`, iceParameters: {}, iceCandidates: [], dtlsParameters: {} }
+      }
+      if (method === 'consume') {
+        if (data.producerId === 'scr-2') {
+          return new Promise((res) => {
+            resolveStaleConsume = () => res({
+              id: 'c-scr-2',
+              producerId: 'scr-2',
+              peerId: 'p2',
+              kind: 'video',
+              source: 'screen',
+              rtpParameters: {},
+              producerPaused: false,
+            })
+          })
+        }
+        return {
+          id: `c-${data.producerId}`,
+          producerId: data.producerId,
+          peerId: 'p2',
+          kind: 'video',
+          source: 'screen',
+          rtpParameters: {},
+          producerPaused: false,
+        }
+      }
+      return {}
+    }
+
+    const session = { roomId: 'r-probe-18', displayName: 'Alice', audioEnabled: false, videoEnabled: false, stream: null }
+    const hook = harness.mount(() => useRoom({ session }))
+    t.after(() => hook.unmount())
+    await hook.flush()
+
+    const watchP = hook.current.watchScreen('p2')
+    await hook.flush(5)
+    assert.equal(typeof resolveStaleConsume, 'function')
+
+    const sig = testEnv.signalingInstances[0]
+    sig.opts.onNotification('producerClosed', { producerId: 'scr-2' })
+    sig.opts.onNotification('newProducer', { peerId: 'p2', producerId: 'scr-2b', kind: 'video', source: 'screen' })
+    await hook.flush(5)
+    assert.equal(hook.current.remotePeers[0].screenProducerId, 'scr-2b')
+
+    resolveStaleConsume()
+    await watchP
+    await hook.flush()
+
+    assert.equal(createdConsumers[0].closed, true)
+    assert.equal(hook.current.remotePeers[0].screenProducerId, 'scr-2b')
+    assert.equal(hook.current.remotePeers[0].tracks['screen:video'], null)
+    assert.equal(hook.current.watchedScreens.has('p2'), false)
+
+    await hook.current.watchScreen('p2')
+    await hook.flush()
+    assert.equal(hook.current.watchedScreens.has('p2'), true)
+    assert.equal(hook.current.remotePeers[0].tracks['screen:video'], createdConsumers[1].track)
+  })
+
+  it('ignores toggleScreenShare during reconnecting when screenEnabled is false (M7 #3)', async (t) => {
+    const session = { roomId: 'r-reconn-scr', displayName: 'Alice', audioEnabled: false, videoEnabled: false, stream: null }
+    const hook = harness.mount(() => useRoom({ session }))
+    t.after(() => hook.unmount())
+    await hook.flush()
+
+    const sig = testEnv.signalingInstances[0]
+    sig.status = 'reconnecting'
+    sig.opts.onStatusChange('reconnecting')
+    await hook.flush()
+    assert.equal(hook.current.phase, 'reconnecting')
+    assert.equal(hook.current.screenEnabled, false)
+
+    await hook.current.toggleScreenShare()
+    await hook.flush()
+    assert.equal(testEnv.getDisplayMediaCalls.length, 0)
+    assert.equal(hook.current.screenEnabled, false)
+  })
+
+  it('does not clear watchedScreens on stale consumeScreen rejection after replacement (Probe 1.8b)', async (t) => {
+    const createdConsumers = []
+    let rejectStaleConsume
+    testEnv.onConsume = async (_tr, opts) => {
+      const c = new FakeConsumer({
+        id: opts.id,
+        producerId: opts.producerId,
+        kind: opts.kind,
+        track: new FakeTrack(opts.kind, `rem-${opts.producerId}`),
+      })
+      createdConsumers.push(c)
+      return c
+    }
+    testEnv.onSignalingRequest = async (method, data) => {
+      if (method === 'join') {
+        return {
+          resumed: false,
+          iceServers: [],
+          rtpCapabilities: { codecs: [] },
+          peers: [{
+            id: 'p2',
+            displayName: 'Bob',
+            producers: [{ producerId: 'scr-2', kind: 'video', source: 'screen', paused: false }],
+          }],
+        }
+      }
+      if (method === 'createWebRtcTransport') {
+        return { id: `tr-${data.direction}`, iceParameters: {}, iceCandidates: [], dtlsParameters: {} }
+      }
+      if (method === 'consume') {
+        if (data.producerId === 'scr-2') {
+          return new Promise((_res, rej) => {
+            rejectStaleConsume = rej
+          })
+        }
+        return {
+          id: `c-${data.producerId}`,
+          producerId: data.producerId,
+          peerId: 'p2',
+          kind: 'video',
+          source: 'screen',
+          rtpParameters: {},
+          producerPaused: false,
+        }
+      }
+      return {}
+    }
+
+    const session = { roomId: 'r-probe-18b', displayName: 'Alice', audioEnabled: false, videoEnabled: false, stream: null }
+    const hook = harness.mount(() => useRoom({ session }))
+    t.after(() => hook.unmount())
+    await hook.flush()
+
+    const watch1P = hook.current.watchScreen('p2')
+    await hook.flush(5)
+    assert.equal(typeof rejectStaleConsume, 'function')
+
+    const sig = testEnv.signalingInstances[0]
+    sig.opts.onNotification('producerClosed', { producerId: 'scr-2' })
+    sig.opts.onNotification('newProducer', { peerId: 'p2', producerId: 'scr-2b', kind: 'video', source: 'screen' })
+    await hook.flush(5)
+
+    // Смотрим новый scr-2b до того, как устаревший consume('scr-2') отклонится
+    await hook.current.watchScreen('p2')
+    await hook.flush()
+    assert.equal(hook.current.watchedScreens.has('p2'), true)
+    assert.equal(createdConsumers.length, 1)
+    assert.equal(hook.current.remotePeers[0].tracks['screen:video'], createdConsumers[0].track)
+
+    rejectStaleConsume(new Error('Producer not found'))
+    await watch1P
+    await hook.flush()
+
+    assert.equal(hook.current.watchedScreens.has('p2'), true)
+    assert.equal(hook.current.remotePeers[0].screenProducerId, 'scr-2b')
+    assert.equal(hook.current.remotePeers[0].tracks['screen:video'], createdConsumers[0].track)
+  })
+
+  it('purges departed peer non-screen producers from pendingProducerIds before device.load() resolves (Probe 1.6-peerClosed)', async (t) => {
+    const consumeCalls = []
+    let resolveLoad
+    testEnv.onDeviceLoad = () => new Promise((res) => { resolveLoad = res })
+    testEnv.onSignalingRequest = async (method, data) => {
+      if (method === 'join') {
+        return { resumed: false, iceServers: [], rtpCapabilities: { codecs: [] }, peers: [] }
+      }
+      if (method === 'createWebRtcTransport') {
+        return { id: `tr-${data.direction}`, iceParameters: {}, iceCandidates: [], dtlsParameters: {} }
+      }
+      if (method === 'consume') {
+        consumeCalls.push(data.producerId)
+        return {
+          id: `c-${data.producerId}`,
+          producerId: data.producerId,
+          peerId: 'p2',
+          kind: 'video',
+          source: 'webcam',
+          rtpParameters: {},
+          producerPaused: false,
+        }
+      }
+      return {}
+    }
+
+    const session = { roomId: 'r-probe-16-peer', displayName: 'Alice', audioEnabled: false, videoEnabled: false, stream: null }
+    const hook = harness.mount(() => useRoom({ session }))
+    t.after(() => hook.unmount())
+    await hook.flush(10)
+    assert.equal(typeof resolveLoad, 'function')
+
+    const sig = testEnv.signalingInstances[0]
+    sig.opts.onNotification('newPeer', { peerId: 'p2', displayName: 'Bob' })
+    sig.opts.onNotification('newProducer', { peerId: 'p2', producerId: 'cam-2', kind: 'video', source: 'webcam' })
+    sig.opts.onNotification('newPeer', { peerId: 'p4', displayName: 'Dan' })
+    sig.opts.onNotification('newProducer', { peerId: 'p4', producerId: 'cam-4', kind: 'video', source: 'webcam' })
+    sig.opts.onNotification('peerClosed', { peerId: 'p4' })
+    await hook.flush(5)
+    assert.deepEqual(consumeCalls, [])
+
+    resolveLoad()
+    await hook.flush()
+
+    assert.deepEqual(consumeCalls, ['cam-2'])
+  })
+
+  it('cleans up audio producer and recovers via toggleAudio when rawAudioTrack fires ended under DeepFilterNet', async (t) => {
+    testEnv.onCreatePipeline = async (rawTrack) => {
+      const processedTrack = new FakeTrack('audio', `proc-${rawTrack.id}`)
+      let cleanedUp = false
+      let onRawEnded
+      const pipe = {
+        rawTrack,
+        track: processedTrack,
+        get cleanedUp() { return cleanedUp },
+        setEnabled() {},
+        async setLevel() {},
+        cleanup() {
+          if (cleanedUp) return
+          cleanedUp = true
+          rawTrack.removeEventListener('ended', onRawEnded)
+          // Имитируем реальный MediaStreamTrack.stop() без события ended на processedTrack
+          processedTrack.stop()
+        },
+      }
+      onRawEnded = () => pipe.cleanup()
+      rawTrack.addEventListener('ended', onRawEnded)
+      testEnv.pipelines.push(pipe)
+      return pipe
+    }
+
+    const raw1 = new FakeTrack('audio', 'mic-df-1')
+    const session = {
+      roomId: 'r-raw-ended',
+      displayName: 'Alice',
+      audioEnabled: true,
+      videoEnabled: false,
+      deepFilterEnabled: true,
+      stream: new FakeStream([raw1]),
+    }
+
+    const hook = harness.mount(() => useRoom({ session }))
+    t.after(() => hook.unmount())
+    await hook.flush()
+
+    const sig = testEnv.signalingInstances[0]
+    const audioProd1 = testEnv.sendTransports[0].producers.find((p) => p.appData.source === 'webcam')
+    assert.ok(audioProd1)
+    assert.notEqual(audioProd1.track, raw1)
+    assert.equal(hook.current.audioEnabled, true)
+
+    // Отключение физического микрофона шлёт ended на raw1, но не на processedTrack
+    raw1.readyState = 'ended'
+    raw1.dispatchEvent(new Event('ended'))
+    await hook.flush()
+
+    assert.equal(audioProd1.closed, true)
+    assert.equal(testEnv.pipelines[0].cleanedUp, true)
+    assert.equal(hook.current.audioEnabled, false)
+    assert.equal(hook.current.localAudioTrack, null)
+    assert.ok(sig.requests.some((r) => r.method === 'closeProducer' && r.data.producerId === audioProd1.id))
+
+    // Повторное включение должно заново запросить микрофон и создать новый продюсер
+    await hook.current.toggleAudio()
+    await hook.flush()
+    assert.equal(testEnv.getUserMediaCalls.length, 1)
+    assert.equal(hook.current.audioEnabled, true)
+    assert.ok(hook.current.localAudioTrack)
+    assert.equal(hook.current.localAudioTrack.readyState, 'live')
+
+    // Смена микрофона должна снимать обработчик со старого rawTrack
+    await hook.current.changeAudioDevice('mic-df-3')
+    await hook.flush()
+    const audioProd2 = testEnv.sendTransports[0].producers[1]
+    assert.equal(audioProd2.closed, false)
+    const oldRaw2 = testEnv.pipelines[1].rawTrack
+    oldRaw2.readyState = 'ended'
+    oldRaw2.dispatchEvent(new Event('ended'))
+    await hook.flush()
+    assert.equal(audioProd2.closed, false)
+    assert.equal(hook.current.audioEnabled, true)
+  })
+
+  it('aborts toggleAudio and changeAudioDevice without producing or replacing with an ended track', async (t) => {
+    // 1. toggleAudio: rawTrack заканчивается во время ensureAudioPipeline
+    const session1 = { roomId: 'r-ended-toggle', displayName: 'Alice', audioEnabled: false, videoEnabled: false, stream: null }
+    const hook1 = harness.mount(() => useRoom({ session: session1 }))
+    t.after(() => hook1.unmount())
+    await hook1.flush()
+
+    const toggleRaw = new FakeTrack('audio', 'mic-die-toggle')
+    testEnv.onGetUserMedia = async () => new FakeStream([toggleRaw])
+    testEnv.onCreatePipeline = async (rt) => {
+      rt.readyState = 'ended'
+      return { track: rt, rawTrack: rt, cleanup: () => {}, isFiltered: false }
+    }
+
+    await hook1.current.toggleAudio()
+    await hook1.flush()
+    assert.equal(testEnv.sendTransports[0].producers.length, 0)
+    assert.equal(hook1.current.audioEnabled, false)
+    assert.equal(toggleRaw.stopped, true)
+
+    // 2. changeAudioDevice: newRawTrack заканчивается во время ensureAudioPipeline
+    resetEnv()
+    const rawInit = new FakeTrack('audio', 'mic-init-live')
+    const session2 = {
+      roomId: 'r-ended-change',
+      displayName: 'Alice',
+      audioEnabled: true,
+      videoEnabled: false,
+      stream: new FakeStream([rawInit]),
+    }
+    const hook2 = harness.mount(() => useRoom({ session: session2 }))
+    t.after(() => hook2.unmount())
+    await hook2.flush()
+
+    const sig2 = testEnv.signalingInstances[0]
+    const audioProd = testEnv.sendTransports[0].producers.find((p) => p.appData.source === 'webcam')
+    const deadSwapTrack = new FakeTrack('audio', 'mic-die-swap')
+    const recoveryTrack = new FakeTrack('audio', 'mic-recover')
+    let gumCall = 0
+    testEnv.onGetUserMedia = async () => {
+      gumCall += 1
+      return new FakeStream([gumCall === 1 ? deadSwapTrack : recoveryTrack])
+    }
+    testEnv.onCreatePipeline = async (rt) => {
+      if (rt === deadSwapTrack) {
+        rt.readyState = 'ended'
+        return { track: rt, rawTrack: rt, cleanup: () => {}, isFiltered: false }
+      }
+      const proc = new FakeTrack('audio', `proc-${rt.id}`)
+      const p = { rawTrack: rt, track: proc, cleanedUp: false, cleanup() { this.cleanedUp = true; proc.stop() } }
+      testEnv.pipelines.push(p)
+      return p
+    }
+
+    await hook2.current.changeAudioDevice('mic-2')
+    await hook2.flush()
+
+    assert.equal(audioProd.replacedTracks.length, 0)
+    assert.equal(audioProd.closed, true)
+    assert.equal(deadSwapTrack.stopped, true)
+    assert.equal(hook2.current.audioEnabled, false)
+    assert.equal(hook2.current.localAudioTrack, null)
+    assert.ok(sig2.requests.some((r) => r.method === 'closeProducer' && r.data.producerId === audioProd.id))
+
+    // После аварийного срыва смены устройства можно заново включить микрофон
+    await hook2.current.toggleAudio()
+    await hook2.flush()
+    assert.equal(hook2.current.audioEnabled, true)
+    assert.equal(hook2.current.localAudioTrack?.readyState, 'live')
+  })
+
+  it('closes orphan audio producer if rawAudioTrack ends during produceWithTimeout in toggleAudio and joinAndPublish', async (t) => {
+    // 1. toggleAudio: rawTrack заканчивается, пока sendTransport.produce ещё в пути
+    let resolveToggleProduce
+    testEnv.onProduce = (tr, opts) => {
+      if (opts.track.kind === 'audio') {
+        return new Promise((res) => {
+          resolveToggleProduce = () => res(new FakeProducer({
+            id: 'prod-orphan-toggle',
+            track: opts.track,
+            stopTracks: opts.stopTracks,
+            appData: opts.appData,
+          }))
+        })
+      }
+      return new FakeProducer({ id: 'prod-vid', track: opts.track, stopTracks: opts.stopTracks, appData: opts.appData })
+    }
+
+    const session1 = {
+      roomId: 'r-produce-race-1',
+      displayName: 'Alice',
+      audioEnabled: false,
+      videoEnabled: false,
+      deepFilterEnabled: true,
+      stream: null,
+    }
+    const hook1 = harness.mount(() => useRoom({ session: session1 }))
+    t.after(() => hook1.unmount())
+    await hook1.flush()
+
+    const rawToggle = new FakeTrack('audio', 'mic-toggle-race')
+    testEnv.onGetUserMedia = async () => new FakeStream([rawToggle])
+    const toggleP = hook1.current.toggleAudio()
+    await hook1.flush(10)
+    assert.equal(typeof resolveToggleProduce, 'function')
+
+    rawToggle.stop()
+    rawToggle.dispatchEvent(new Event('ended'))
+    resolveToggleProduce()
+    await toggleP
+    await hook1.flush()
+
+    const sig1 = testEnv.signalingInstances[0]
+    const orphan1 = testEnv.sendTransports[0].producers[0]
+    assert.equal(orphan1.closed, true)
+    assert.equal(hook1.current.audioEnabled, false)
+    assert.equal(hook1.current.localAudioTrack, null)
+    assert.ok(sig1.requests.some((r) => r.method === 'closeProducer' && r.data.producerId === orphan1.id))
+
+    // 2. joinAndPublish: rawAudioTrack заканчивается во время produceWithTimeout при входе (audioEnabled: false)
+    resetEnv()
+    let resolveJoinProduce
+    testEnv.onProduce = (_tr, opts) => new Promise((res) => {
+      resolveJoinProduce = () => res(new FakeProducer({
+        id: 'prod-orphan-join',
+        track: opts.track,
+        stopTracks: opts.stopTracks,
+        appData: opts.appData,
+      }))
+    })
+
+    const rawJoin = new FakeTrack('audio', 'mic-join-race')
+    const session2 = {
+      roomId: 'r-produce-race-2',
+      displayName: 'Alice',
+      audioEnabled: false,
+      videoEnabled: false,
+      deepFilterEnabled: true,
+      stream: new FakeStream([rawJoin]),
+    }
+    const hook2 = harness.mount(() => useRoom({ session: session2 }))
+    t.after(() => hook2.unmount())
+    await hook2.flush(15)
+    assert.equal(typeof resolveJoinProduce, 'function')
+
+    rawJoin.stop()
+    rawJoin.dispatchEvent(new Event('ended'))
+    resolveJoinProduce()
+    await hook2.flush()
+
+    const sig2 = testEnv.signalingInstances[0]
+    const orphan2 = testEnv.sendTransports[0].producers[0]
+    assert.equal(hook2.current.phase, 'joined')
+    assert.equal(hook2.current.audioEnabled, false)
+    assert.equal(hook2.current.localAudioTrack, null)
+    assert.equal(orphan2.closed, true)
+    assert.ok(sig2.requests.some((r) => r.method === 'closeProducer' && r.data.producerId === orphan2.id))
+    assert.equal(sig2.requests.some((r) => r.method === 'pauseProducer'), false)
+  })
+
+  it('aborts changeAudioDevice cleanly on old/new rawTrack ended during getUserMedia or ensureAudioPipeline', async (t) => {
+    // 1. oldRawTrack умирает во время getUserMedia -> новый трек сразу остановлен, пайплайн не создаётся
+    const old1 = new FakeTrack('audio', 'mic-old-1')
+    const new1 = new FakeTrack('audio', 'mic-new-1')
+    const recover1 = new FakeTrack('audio', 'mic-rec-1')
+    let resolveGum1
+    let gumSeq1 = 0
+    testEnv.onGetUserMedia = () => {
+      gumSeq1 += 1
+      if (gumSeq1 === 1) {
+        return new Promise((res) => { resolveGum1 = () => res(new FakeStream([new1])) })
+      }
+      return Promise.resolve(new FakeStream([recover1]))
+    }
+
+    const session1 = {
+      roomId: 'r-chg-old-ended',
+      displayName: 'Alice',
+      audioEnabled: true,
+      videoEnabled: false,
+      deepFilterEnabled: true,
+      stream: new FakeStream([old1]),
+    }
+    const hook1 = harness.mount(() => useRoom({ session: session1 }))
+    t.after(() => hook1.unmount())
+    await hook1.flush()
+    const pipelinesBefore = testEnv.pipelines.length
+
+    const changeP1 = hook1.current.changeAudioDevice('mic-2')
+    await hook1.flush(5)
+    assert.equal(typeof resolveGum1, 'function')
+
+    old1.stop()
+    old1.dispatchEvent(new Event('ended'))
+    resolveGum1()
+    await changeP1
+    await hook1.flush()
+
+    assert.equal(new1.stopped, true)
+    assert.equal(testEnv.pipelines.length, pipelinesBefore)
+    assert.equal(hook1.current.audioEnabled, false)
+    assert.equal(hook1.current.localAudioTrack, null)
+
+    // Последующий toggleAudio запускает новый микрофон без утечки new1
+    await hook1.current.toggleAudio()
+    await hook1.flush()
+    assert.equal(hook1.current.audioEnabled, true)
+    assert.equal(new1.stopped, true)
+
+    // 2. newRawTrack умирает во время ensureAudioPipeline -> старый трек из session.stream тоже остановлен
+    resetEnv()
+    const old2 = new FakeTrack('audio', 'mic-old-2')
+    const new2 = new FakeTrack('audio', 'mic-new-2')
+    let resolvePipe2
+    let pipeCall2 = 0
+    testEnv.onGetUserMedia = async () => new FakeStream([new2])
+    testEnv.onCreatePipeline = (rt) => {
+      pipeCall2 += 1
+      if (pipeCall2 === 1) {
+        const proc = new FakeTrack('audio', `proc-${rt.id}`)
+        const p = { rawTrack: rt, track: proc, cleanup() { proc.stop() } }
+        testEnv.pipelines.push(p)
+        return Promise.resolve(p)
+      }
+      return new Promise((res) => {
+        resolvePipe2 = () => {
+          const proc = new FakeTrack('audio', `proc-${rt.id}`)
+          res({ rawTrack: rt, track: proc, cleanup() { proc.stop() } })
+        }
+      })
+    }
+
+    const session2 = {
+      roomId: 'r-chg-new-ended',
+      displayName: 'Alice',
+      audioEnabled: true,
+      videoEnabled: false,
+      deepFilterEnabled: true,
+      stream: new FakeStream([old2]),
+    }
+    const hook2 = harness.mount(() => useRoom({ session: session2 }))
+    t.after(() => hook2.unmount())
+    await hook2.flush()
+
+    const changeP2 = hook2.current.changeAudioDevice('mic-2')
+    await hook2.flush(5)
+    assert.equal(typeof resolvePipe2, 'function')
+
+    new2.stop()
+    new2.dispatchEvent(new Event('ended'))
+    resolvePipe2()
+    await changeP2
+    await hook2.flush()
+
+    assert.equal(new2.stopped, true)
+    assert.equal(old2.stopped, true)
+    assert.equal(hook2.current.audioEnabled, false)
+  })
+
+  it('preserves watchScreen selection during reconnecting and consumes or resumes after reconnect', async (t) => {
+    const createdConsumers = []
+    let joinCount = 0
+    let serverConsumerPaused = true
+    testEnv.onConsume = async (_tr, opts) => {
+      const c = new FakeConsumer({
+        id: opts.id,
+        producerId: opts.producerId,
+        kind: opts.kind,
+        track: new FakeTrack(opts.kind, `rem-${opts.producerId}`),
+      })
+      createdConsumers.push(c)
+      return c
+    }
+    testEnv.onSignalingRequest = async (method, data) => {
+      if (method === 'join') {
+        joinCount += 1
+        return {
+          resumed: joinCount > 1,
+          transports: joinCount > 1 ? [{ id: 'tr-recv' }] : undefined,
+          iceServers: [],
+          rtpCapabilities: { codecs: [] },
+          peers: [{
+            id: 'p2',
+            displayName: 'Bob',
+            producers: [{ producerId: 'scr-2', kind: 'video', source: 'screen', paused: false }],
+          }],
+        }
+      }
+      if (method === 'createWebRtcTransport') {
+        return { id: `tr-${data.direction}`, iceParameters: {}, iceCandidates: [], dtlsParameters: {} }
+      }
+      if (method === 'consume') {
+        return {
+          id: `c-${data.producerId}`,
+          producerId: data.producerId,
+          peerId: 'p2',
+          kind: 'video',
+          source: 'screen',
+          rtpParameters: {},
+          producerPaused: false,
+        }
+      }
+      if (method === 'resumeConsumer') {
+        serverConsumerPaused = false
+      }
+      if (method === 'pauseConsumer') {
+        serverConsumerPaused = true
+      }
+      return {}
+    }
+
+    const session = { roomId: 'r-watch-reconn', displayName: 'Alice', audioEnabled: false, videoEnabled: false, stream: null }
+    const hook = harness.mount(() => useRoom({ session }))
+    t.after(() => hook.unmount())
+    await hook.flush()
+
+    const sig = testEnv.signalingInstances[0]
+    // 1. watchScreen во время reconnecting, когда consumer ещё не создан
+    sig.status = 'reconnecting'
+    sig.opts.onStatusChange('reconnecting')
+    await hook.flush()
+    const reqBeforeWatch1 = sig.requests.length
+
+    await hook.current.watchScreen('p2')
+    await hook.flush()
+    assert.equal(hook.current.watchedScreens.has('p2'), true)
+    assert.equal(sig.requests.length, reqBeforeWatch1)
+
+    // После resumed=true reconcilePeers автоматически начинает приём экрана
+    sig.status = 'open'
+    sig.opts.onOpen()
+    await hook.flush()
+    assert.equal(hook.current.phase, 'joined')
+    assert.equal(hook.current.watchedScreens.has('p2'), true)
+    assert.equal(createdConsumers.length, 1)
+    assert.equal(serverConsumerPaused, false)
+    assert.ok(hook.current.remotePeers[0].tracks['screen:video'])
+
+    // 2. unwatchScreen (пауза), затем уход в reconnecting и повторный watchScreen -> resume после реконнекта
+    await hook.current.unwatchScreen('p2')
+    await hook.flush()
+    assert.equal(serverConsumerPaused, true)
+    assert.equal(hook.current.watchedScreens.has('p2'), false)
+
+    sig.status = 'reconnecting'
+    sig.opts.onStatusChange('reconnecting')
+    await hook.flush()
+    const reqBeforeWatch2 = sig.requests.length
+
+    await hook.current.watchScreen('p2')
+    await hook.flush()
+    assert.equal(hook.current.watchedScreens.has('p2'), true)
+    assert.equal(sig.requests.length, reqBeforeWatch2)
+
+    sig.status = 'open'
+    sig.opts.onOpen()
+    await hook.flush()
+    assert.equal(hook.current.watchedScreens.has('p2'), true)
+    assert.equal(createdConsumers[0].paused, false)
+    assert.equal(serverConsumerPaused, false)
+    assert.ok(hook.current.remotePeers[0].tracks['screen:video'])
+  })
+
+  it('keeps previous selectedDevices when changeAudioDevice or changeVideoDevice getUserMedia fails', async (t) => {
+    const rawAudio = new FakeTrack('audio', 'mic-ok')
+    const rawVideo = new FakeTrack('video', 'cam-ok')
+    const session = {
+      roomId: 'r-dev-rollback',
+      displayName: 'Alice',
+      audioEnabled: true,
+      videoEnabled: true,
+      devices: { micId: 'mic-1', cameraId: 'cam-1' },
+      stream: new FakeStream([rawAudio, rawVideo]),
+    }
+    const hook = harness.mount(() => useRoom({ session }))
+    t.after(() => hook.unmount())
+    await hook.flush()
+
+    testEnv.onGetUserMedia = async () => {
+      throw Object.assign(new Error('NotFoundError: device unavailable'), { name: 'NotFoundError' })
+    }
+
+    await assert.rejects(() => hook.current.changeAudioDevice('broken-mic'), /NotFoundError/)
+    await assert.rejects(() => hook.current.changeVideoDevice('broken-cam'), /NotFoundError/)
+    await hook.flush()
+
+    assert.deepEqual(hook.current.selectedDevices, { micId: 'mic-1', cameraId: 'cam-1' })
+  })
+
+  it('closes orphan video producer if video track ends during produceWithTimeout in toggleVideo and joinAndPublish (PROBE_V1 / PROBE_V1b)', async (t) => {
+    // 1. toggleVideo: видео-трек заканчивается, пока sendTransport.produce ещё в пути
+    let resolveToggleProduce
+    let prodIdx = 0
+    testEnv.onProduce = (_tr, opts) => {
+      prodIdx += 1
+      if (prodIdx === 1) {
+        return new Promise((res) => {
+          resolveToggleProduce = () => res(new FakeProducer({
+            id: 'prod-vid-orphan-toggle',
+            track: opts.track,
+            stopTracks: opts.stopTracks,
+            appData: opts.appData,
+          }))
+        })
+      }
+      return new FakeProducer({
+        id: `prod-vid-${prodIdx}`,
+        track: opts.track,
+        stopTracks: opts.stopTracks,
+        appData: opts.appData,
+      })
+    }
+
+    const session1 = {
+      roomId: 'r-vid-produce-race-1',
+      displayName: 'Alice',
+      audioEnabled: false,
+      videoEnabled: false,
+      stream: null,
+    }
+    const hook1 = harness.mount(() => useRoom({ session: session1 }))
+    t.after(() => hook1.unmount())
+    await hook1.flush()
+
+    const vToggle = new FakeTrack('video', 'cam-toggle-race')
+    const vRecover = new FakeTrack('video', 'cam-toggle-recover')
+    let gumCount = 0
+    testEnv.onGetUserMedia = async () => {
+      gumCount += 1
+      return new FakeStream([gumCount === 1 ? vToggle : vRecover])
+    }
+
+    const toggleP = hook1.current.toggleVideo()
+    await hook1.flush(10)
+    assert.equal(typeof resolveToggleProduce, 'function')
+
+    vToggle.stop()
+    vToggle.dispatchEvent(new Event('ended'))
+    resolveToggleProduce()
+    await toggleP
+    await hook1.flush()
+
+    const sig1 = testEnv.signalingInstances[0]
+    const orphan1 = testEnv.sendTransports[0].producers[0]
+    assert.equal(orphan1.closed, true)
+    assert.equal(hook1.current.videoEnabled, false)
+    assert.equal(hook1.current.localVideoTrack, null)
+    assert.ok(sig1.requests.some((r) => r.method === 'closeProducer' && r.data.producerId === orphan1.id))
+
+    // Повторное включение камеры восстанавливает публикацию
+    await hook1.current.toggleVideo()
+    await hook1.flush()
+    assert.equal(hook1.current.videoEnabled, true)
+    assert.equal(hook1.current.localVideoTrack, vRecover)
+    assert.equal(testEnv.sendTransports[0].producers.filter((p) => !p.closed).length, 1)
+
+    // 2. joinAndPublish: видео-трек заканчивается во время produceWithTimeout при входе (videoEnabled: false)
+    resetEnv()
+    let resolveJoinProduce
+    let joinProdIdx = 0
+    testEnv.onProduce = (_tr, opts) => {
+      joinProdIdx += 1
+      if (joinProdIdx === 1) {
+        return new Promise((res) => {
+          resolveJoinProduce = () => res(new FakeProducer({
+            id: 'prod-vid-orphan-join',
+            track: opts.track,
+            stopTracks: opts.stopTracks,
+            appData: opts.appData,
+          }))
+        })
+      }
+      return new FakeProducer({
+        id: `prod-vid-join-${joinProdIdx}`,
+        track: opts.track,
+        stopTracks: opts.stopTracks,
+        appData: opts.appData,
+      })
+    }
+
+    const vJoin = new FakeTrack('video', 'cam-join-race')
+    const session2 = {
+      roomId: 'r-vid-produce-race-2',
+      displayName: 'Alice',
+      audioEnabled: false,
+      videoEnabled: false,
+      stream: new FakeStream([vJoin]),
+    }
+    const hook2 = harness.mount(() => useRoom({ session: session2 }))
+    t.after(() => hook2.unmount())
+    await hook2.flush(15)
+    assert.equal(typeof resolveJoinProduce, 'function')
+
+    vJoin.stop()
+    vJoin.dispatchEvent(new Event('ended'))
+    resolveJoinProduce()
+    await hook2.flush()
+
+    const sig2 = testEnv.signalingInstances[0]
+    const orphan2 = testEnv.sendTransports[0].producers[0]
+    assert.equal(hook2.current.phase, 'joined')
+    assert.equal(hook2.current.videoEnabled, false)
+    assert.equal(hook2.current.localVideoTrack, null)
+    assert.equal(orphan2.closed, true)
+    assert.ok(sig2.requests.some((r) => r.method === 'closeProducer' && r.data.producerId === orphan2.id))
+    assert.equal(sig2.requests.some((r) => r.method === 'pauseProducer'), false)
+
+    await hook2.current.toggleVideo()
+    await hook2.flush()
+    assert.equal(hook2.current.videoEnabled, true)
+    assert.equal(testEnv.sendTransports[0].producers.filter((p) => !p.closed).length, 1)
+  })
+
+  it('stops newTrack and preserves previous video track and selectedDevices on replaceTrack failure in changeVideoDevice (PROBE_V2 / Probe 2b)', async (t) => {
+    const v1 = new FakeTrack('video', 'cam-1-track')
+    const v2 = new FakeTrack('video', 'cam-2-track')
+    const v3 = new FakeTrack('video', 'cam-3-track')
+    const session = {
+      roomId: 'r-vid-replace-fail',
+      displayName: 'Alice',
+      audioEnabled: false,
+      videoEnabled: true,
+      devices: { micId: '', cameraId: 'cam-1' },
+      stream: new FakeStream([v1]),
+    }
+    const hook = harness.mount(() => useRoom({ session }))
+    t.after(() => hook.unmount())
+    await hook.flush()
+
+    const videoProd = testEnv.sendTransports[0].producers[0]
+    const origReplaceTrack = videoProd.replaceTrack.bind(videoProd)
+    let failNextReplace = true
+    videoProd.replaceTrack = async ({ track }) => {
+      if (failNextReplace) {
+        failNextReplace = false
+        throw Object.assign(new Error('replaceTrack failed'), { name: 'InvalidStateError' })
+      }
+      return origReplaceTrack({ track })
+    }
+
+    let nextTrack = v2
+    testEnv.onGetUserMedia = async () => new FakeStream([nextTrack])
+
+    await assert.rejects(() => hook.current.changeVideoDevice('cam-2'), /replaceTrack failed/)
+    await hook.flush()
+
+    assert.equal(v1.stopped, false)
+    assert.equal(v1.readyState, 'live')
+    assert.equal(v2.stopped, true)
+    assert.equal(v2.readyState, 'ended')
+    assert.equal(videoProd.track, v1)
+    assert.equal(hook.current.localVideoTrack, v1)
+    assert.equal(hook.current.selectedDevices.cameraId, 'cam-1')
+
+    // Повторная смена камеры на cam-3 проходит штатно и останавливает v1
+    nextTrack = v3
+    await hook.current.changeVideoDevice('cam-3')
+    await hook.flush()
+
+    assert.equal(v1.stopped, true)
+    assert.equal(v3.stopped, false)
+    assert.equal(videoProd.track, v3)
+    assert.equal(hook.current.localVideoTrack, v3)
+    assert.equal(hook.current.selectedDevices.cameraId, 'cam-3')
+  })
+
+  it('coalesces concurrent toggleAudio and toggleVideo calls from off state without leaking producers or deadlocking on error/remount (PROBE_V3 / PROBE_U9)', async (t) => {
+    const pendingGum = []
+    let failNextAudio = false
+    testEnv.onGetUserMedia = (constraints) => new Promise((res, rej) => {
+      if (constraints.audio && failNextAudio) {
+        failNextAudio = false
+        rej(new Error('NotAllowedError'))
+        return
+      }
+      const track = new FakeTrack(constraints.audio ? 'audio' : 'video')
+      pendingGum.push({ track, resolve: () => res(new FakeStream([track])) })
+    })
+
+    const session = {
+      roomId: 'r-toggle-race',
+      displayName: 'Alice',
+      audioEnabled: false,
+      videoEnabled: false,
+      deepFilterEnabled: true,
+      stream: null,
+    }
+    const hook = harness.mount(() => useRoom({ session }))
+    t.after(() => hook.unmount())
+    await hook.flush()
+
+    // 1. Ошибка getUserMedia не оставляет блокировку залипшей
+    failNextAudio = true
+    await hook.current.toggleAudio()
+    assert.equal(hook.current.audioEnabled, false)
+
+    // 2. Двойной клик по микрофону и камере при выключенном состоянии создаёт по одному продюсеру и треку
+    const aP1 = hook.current.toggleAudio()
+    const aP2 = hook.current.toggleAudio()
+    const vP1 = hook.current.toggleVideo()
+    const vP2 = hook.current.toggleVideo()
+    await Promise.resolve()
+
+    assert.equal(testEnv.getUserMediaCalls.length, 3) // 1 упавший audio + 1 audio + 1 video
+    assert.equal(pendingGum.length, 2)
+
+    pendingGum[0].resolve()
+    pendingGum[1].resolve()
+    await Promise.all([aP1, aP2, vP1, vP2])
+    await hook.flush()
+
+    const liveAudioProds = testEnv.sendTransports[0].producers.filter((p) => p.track.kind === 'audio' && !p.closed)
+    const liveVideoProds = testEnv.sendTransports[0].producers.filter((p) => p.track.kind === 'video' && !p.closed)
+    assert.equal(liveAudioProds.length, 1)
+    assert.equal(liveVideoProds.length, 1)
+    assert.equal(testEnv.sendTransports[0].producers.length, 2)
+    assert.equal(testEnv.pipelines.length, 1)
+    assert.equal(testEnv.pipelines[0].cleanedUp, false)
+    assert.equal(hook.current.audioEnabled, true)
+    assert.equal(hook.current.videoEnabled, true)
+
+    // 3. StrictMode remount во время toggleVideo/toggleAudio сбрасывает блокировку и не мешает mount2
+    resetEnv()
+    const strictResolvers = []
+    const strictTracks = []
+    testEnv.onGetUserMedia = (constraints) => new Promise((res) => {
+      const track = new FakeTrack(constraints.audio ? 'audio' : 'video')
+      strictTracks.push(track)
+      strictResolvers.push(() => res(new FakeStream([track])))
+    })
+
+    const hook2 = harness.mount(() => useRoom({ session }))
+    t.after(() => hook2.unmount())
+    await hook2.flush()
+
+    const mount1Vid = hook2.current.toggleVideo()
+    await Promise.resolve()
+    assert.equal(strictResolvers.length, 1)
+
+    harness.unmountEffectsOnly()
+    harness.mountEffectOnlyKeepRefs(() => useRoom({ session }))
+    await hook2.flush()
+
+    const mount2Vid = hook2.current.toggleVideo()
+    await Promise.resolve()
+    assert.equal(strictResolvers.length, 2)
+
+    strictResolvers[0]()
+    strictResolvers[1]()
+    await Promise.all([mount1Vid, mount2Vid])
+    await hook2.flush()
+
+    assert.equal(strictTracks[0].stopped, true)
+    assert.equal(strictTracks[1].stopped, false)
+    assert.equal(testEnv.sendTransports[1].producers.filter((p) => !p.closed).length, 1)
+    assert.equal(hook2.current.videoEnabled, true)
+  })
+
+  it('re-publishes new camera and mic tracks when changeVideoDevice/changeAudioDevice run during joinAndPublish produceWithTimeout (PROBE_V2f / PROBE_A_JOIN_RACE / Stress 4b)', async (t) => {
+    // 1. Stress 4b / PROBE_V2f: смена камеры во время produceWithTimeout при полном re-join
+    const v1 = new FakeTrack('video', 'cam-1-track')
+    const v2 = new FakeTrack('video', 'cam-2-track')
+    let resolveRejoinProduce
+    let prodCount = 0
+    testEnv.onProduce = (_tr, opts) => {
+      prodCount += 1
+      if (prodCount === 2) {
+        return new Promise((res) => {
+          resolveRejoinProduce = () => res(new FakeProducer({
+            id: `prod-${prodCount}`,
+            track: opts.track,
+            stopTracks: opts.stopTracks,
+            appData: opts.appData,
+          }))
+        })
+      }
+      return Promise.resolve(new FakeProducer({
+        id: `prod-${prodCount}`,
+        track: opts.track,
+        stopTracks: opts.stopTracks,
+        appData: opts.appData,
+      }))
+    }
+    testEnv.onGetUserMedia = async () => new FakeStream([v2])
+
+    const session1 = {
+      roomId: 'r-v2f',
+      displayName: 'Alice',
+      audioEnabled: false,
+      videoEnabled: true,
+      devices: { micId: '', cameraId: 'cam-1' },
+      stream: new FakeStream([v1]),
+    }
+    const hook1 = harness.mount(() => useRoom({ session: session1 }))
+    t.after(() => hook1.unmount())
+    await hook1.flush()
+    assert.equal(hook1.current.phase, 'joined')
+
+    const sig1 = testEnv.signalingInstances[0]
+    sig1.opts.onNotification('mediaStalled', {})
+    await hook1.flush(10)
+    assert.equal(typeof resolveRejoinProduce, 'function')
+
+    await hook1.current.changeVideoDevice('cam-2')
+    await hook1.flush(5)
+    resolveRejoinProduce()
+    await hook1.flush(15)
+
+    assert.equal(hook1.current.phase, 'joined')
+    assert.equal(hook1.current.videoEnabled, true)
+    assert.equal(hook1.current.localVideoTrack, v2)
+    assert.equal(hook1.current.selectedDevices.cameraId, 'cam-2')
+    assert.equal(v1.stopped, true)
+    assert.equal(v2.stopped, false)
+    const liveVidProds = testEnv.sendTransports[1].producers.filter((p) => !p.closed && p.track.kind === 'video')
+    assert.equal(liveVidProds.length, 1)
+    assert.equal(liveVidProds[0].track, v2)
+
+    // Последующий toggleVideo выключает и включает только v2 без утечек
+    await hook1.current.toggleVideo()
+    await hook1.flush(5)
+    assert.equal(hook1.current.videoEnabled, false)
+    assert.equal(liveVidProds[0].paused, true)
+
+    // 2. PROBE_A_JOIN_RACE: смена микрофона во время produceWithTimeout в joinAndPublish
+    resetEnv()
+    const a1 = new FakeTrack('audio', 'mic-1-track')
+    const a2 = new FakeTrack('audio', 'mic-2-track')
+    let resolveAudioProduce
+    let audioProdCount = 0
+    testEnv.onProduce = (_tr, opts) => {
+      audioProdCount += 1
+      if (audioProdCount === 1) {
+        return new Promise((res) => {
+          resolveAudioProduce = () => res(new FakeProducer({
+            id: `aprod-${audioProdCount}`,
+            track: opts.track,
+            stopTracks: opts.stopTracks,
+            appData: opts.appData,
+          }))
+        })
+      }
+      return Promise.resolve(new FakeProducer({
+        id: `aprod-${audioProdCount}`,
+        track: opts.track,
+        stopTracks: opts.stopTracks,
+        appData: opts.appData,
+      }))
+    }
+    testEnv.onGetUserMedia = async () => new FakeStream([a2])
+
+    const session2 = {
+      roomId: 'r-ajoin-race',
+      displayName: 'Alice',
+      audioEnabled: true,
+      videoEnabled: false,
+      devices: { micId: 'mic-1', cameraId: '' },
+      stream: new FakeStream([a1]),
+    }
+    const hook2 = harness.mount(() => useRoom({ session: session2 }))
+    t.after(() => hook2.unmount())
+    await hook2.flush(10)
+    assert.equal(typeof resolveAudioProduce, 'function')
+
+    await hook2.current.changeAudioDevice('mic-2')
+    await hook2.flush(5)
+    resolveAudioProduce()
+    await hook2.flush(15)
+
+    assert.equal(hook2.current.phase, 'joined')
+    assert.equal(hook2.current.audioEnabled, true)
+    assert.equal(hook2.current.selectedDevices.micId, 'mic-2')
+    assert.equal(a1.stopped, true)
+    assert.equal(a2.stopped, false)
+    assert.equal(testEnv.pipelines[0].cleanedUp, true)
+    assert.equal(testEnv.pipelines[1].cleanedUp, false)
+    assert.equal(hook2.current.localAudioTrack, testEnv.pipelines[1].track)
+    const liveAudProds = testEnv.sendTransports[0].producers.filter((p) => !p.closed && p.track.kind === 'audio')
+    assert.equal(liveAudProds.length, 1)
+    assert.equal(liveAudProds[0].track, testEnv.pipelines[1].track)
+  })
+
+  it('propagates newTrack to recreated producer when changeVideoDevice/changeAudioDevice replaceTrack spans full re-join (Stress 4c)', async (t) => {
+    // 1. oldProducer.replaceTrack резолвится после полного re-join
+    const v1 = new FakeTrack('video', 'cam-1-track')
+    const v2 = new FakeTrack('video', 'cam-2-track')
+    let resolveOldReplace
+    let vidProdIdx = 0
+    testEnv.onProduce = (_tr, opts) => {
+      vidProdIdx += 1
+      const p = new FakeProducer({
+        id: `vprod-${vidProdIdx}`,
+        track: opts.track,
+        stopTracks: opts.stopTracks,
+        appData: opts.appData,
+      })
+      if (vidProdIdx === 1) {
+        p.replaceTrack = ({ track }) => new Promise((res) => {
+          resolveOldReplace = () => {
+            p.replacedTracks.push(track)
+            p.track = track
+            res()
+          }
+        })
+      }
+      return Promise.resolve(p)
+    }
+    testEnv.onGetUserMedia = async () => new FakeStream([v2])
+
+    const session1 = {
+      roomId: 'r-stress-4c-resolve',
+      displayName: 'Alice',
+      audioEnabled: false,
+      videoEnabled: true,
+      devices: { micId: '', cameraId: 'cam-1' },
+      stream: new FakeStream([v1]),
+    }
+    const hook1 = harness.mount(() => useRoom({ session: session1 }))
+    t.after(() => hook1.unmount())
+    await hook1.flush()
+
+    const changeP1 = hook1.current.changeVideoDevice('cam-2')
+    await hook1.flush(5)
+    assert.equal(typeof resolveOldReplace, 'function')
+
+    testEnv.signalingInstances[0].opts.onNotification('mediaStalled', {})
+    await hook1.flush(15)
+    assert.equal(testEnv.sendTransports.length, 2)
+    const newProd1 = testEnv.sendTransports[1].producers.find((p) => !p.closed)
+    assert.ok(newProd1)
+
+    resolveOldReplace()
+    await changeP1
+    await hook1.flush()
+
+    assert.equal(hook1.current.videoEnabled, true)
+    assert.equal(hook1.current.localVideoTrack, v2)
+    assert.equal(hook1.current.selectedDevices.cameraId, 'cam-2')
+    assert.equal(v1.stopped, true)
+    assert.equal(v2.stopped, false)
+    assert.equal(newProd1.track, v2)
+    assert.equal(newProd1.track.stopped, false)
+
+    // 2. oldProducer.replaceTrack отклоняется из-за закрытия старого продюсера при полном re-join (video и audio)
+    resetEnv()
+    const v3 = new FakeTrack('video', 'cam-3-track')
+    const v4 = new FakeTrack('video', 'cam-4-track')
+    const a3 = new FakeTrack('audio', 'mic-3-track')
+    const a4 = new FakeTrack('audio', 'mic-4-track')
+    let rejectOldVidReplace
+    let rejectOldAudReplace
+    let prodIdx2 = 0
+    testEnv.onProduce = (_tr, opts) => {
+      prodIdx2 += 1
+      const p = new FakeProducer({
+        id: `prod2-${prodIdx2}`,
+        track: opts.track,
+        stopTracks: opts.stopTracks,
+        appData: opts.appData,
+      })
+      if (prodIdx2 === 1) {
+        p.replaceTrack = () => new Promise((_res, rej) => { rejectOldAudReplace = rej })
+      } else if (prodIdx2 === 2) {
+        p.replaceTrack = () => new Promise((_res, rej) => { rejectOldVidReplace = rej })
+      }
+      return Promise.resolve(p)
+    }
+    testEnv.onGetUserMedia = async (c) => new FakeStream([c.audio ? a4 : v4])
+
+    const session2 = {
+      roomId: 'r-stress-4c-reject',
+      displayName: 'Alice',
+      audioEnabled: true,
+      videoEnabled: true,
+      devices: { micId: 'mic-3', cameraId: 'cam-3' },
+      stream: new FakeStream([a3, v3]),
+    }
+    const hook2 = harness.mount(() => useRoom({ session: session2 }))
+    t.after(() => hook2.unmount())
+    await hook2.flush()
+
+    const audChangeP = hook2.current.changeAudioDevice('mic-4')
+    const vidChangeP = hook2.current.changeVideoDevice('cam-4')
+    await hook2.flush(5)
+    assert.equal(typeof rejectOldAudReplace, 'function')
+    assert.equal(typeof rejectOldVidReplace, 'function')
+
+    testEnv.signalingInstances[0].opts.onNotification('mediaStalled', {})
+    await hook2.flush(15)
+    assert.equal(testEnv.sendTransports.length, 2)
+    const newAudProd = testEnv.sendTransports[1].producers.find((p) => !p.closed && p.track.kind === 'audio')
+    const newVidProd = testEnv.sendTransports[1].producers.find((p) => !p.closed && p.track.kind === 'video')
+    assert.ok(newAudProd)
+    assert.ok(newVidProd)
+
+    rejectOldAudReplace(new Error('InvalidStateError: producer closed'))
+    rejectOldVidReplace(new Error('InvalidStateError: producer closed'))
+    await Promise.all([audChangeP, vidChangeP])
+    await hook2.flush()
+
+    assert.equal(hook2.current.audioEnabled, true)
+    assert.equal(hook2.current.videoEnabled, true)
+    assert.equal(hook2.current.localVideoTrack, v4)
+    assert.equal(newVidProd.track, v4)
+    assert.equal(newVidProd.track.stopped, false)
+    assert.equal(v3.stopped, true)
+    assert.equal(a3.stopped, true)
+    assert.equal(a4.stopped, false)
+    assert.equal(newAudProd.track, hook2.current.localAudioTrack)
+    assert.equal(newAudProd.track.stopped, false)
+  })
+
+  it('cleans up video state when newTrack ends mid-replaceTrack and rollback replaceTrack rejects (PROBE_V2g)', async (t) => {
+    const v1 = new FakeTrack('video', 'cam-1-track')
+    const v2 = new FakeTrack('video', 'cam-2-track')
+    const v3 = new FakeTrack('video', 'cam-3-track')
+    const session = {
+      roomId: 'r-v2g',
+      displayName: 'Alice',
+      audioEnabled: false,
+      videoEnabled: true,
+      devices: { micId: '', cameraId: 'cam-1' },
+      stream: new FakeStream([v1]),
+    }
+    const hook = harness.mount(() => useRoom({ session }))
+    t.after(() => hook.unmount())
+    await hook.flush()
+
+    const videoProd = testEnv.sendTransports[0].producers[0]
+    let replaceCall = 0
+    videoProd.replaceTrack = async ({ track }) => {
+      replaceCall += 1
+      if (replaceCall === 1) {
+        videoProd.track = track
+        track.stop()
+        return
+      }
+      throw new Error('rollback failed')
+    }
+
+    let gumCall = 0
+    testEnv.onGetUserMedia = async () => {
+      gumCall += 1
+      return new FakeStream([gumCall === 1 ? v2 : v3])
+    }
+
+    await assert.rejects(() => hook.current.changeVideoDevice('cam-2'), /Камера отключена/)
+    await hook.flush()
+
+    assert.equal(videoProd.closed, true)
+    assert.equal(hook.current.videoEnabled, false)
+    assert.equal(hook.current.localVideoTrack, null)
+    assert.equal(v1.stopped, true)
+    assert.equal(v2.stopped, true)
+    const sig = testEnv.signalingInstances[0]
+    assert.ok(sig.requests.some((r) => r.method === 'closeProducer' && r.data.producerId === videoProd.id))
+
+    // Повторное включение камеры восстанавливает публикацию
+    await hook.current.toggleVideo()
+    await hook.flush()
+    assert.equal(hook.current.videoEnabled, true)
+    assert.equal(hook.current.localVideoTrack, v3)
+    assert.equal(testEnv.sendTransports[0].producers.filter((p) => !p.closed).length, 1)
+  })
+
+  it('syncs resumeProducer to SFU when toggleAudio/toggleVideo unmute during full re-join pauseProducer (Probe E / REJOIN_PAUSE_TOGGLE_RACE)', async (t) => {
+    const a1 = new FakeTrack('audio', 'mic-1-track')
+    const v1 = new FakeTrack('video', 'cam-1-track')
+    const serverPaused = new Map()
+    const pauseResolvers = []
+    let pauseInterceptActive = false
+
+    const origSignalingRequest = testEnv.onSignalingRequest
+    testEnv.onSignalingRequest = async (method, data, client) => {
+      if (method === 'pauseProducer') {
+        serverPaused.set(data.producerId, true)
+        if (pauseInterceptActive) {
+          return new Promise((res) => {
+            pauseResolvers.push(() => res({}))
+          })
+        }
+        return {}
+      }
+      if (method === 'resumeProducer') {
+        serverPaused.set(data.producerId, false)
+        return {}
+      }
+      return origSignalingRequest(method, data, client)
+    }
+
+    const session = {
+      roomId: 'r-probe-e',
+      displayName: 'Alice',
+      audioEnabled: false,
+      videoEnabled: false,
+      devices: { micId: 'mic-1', cameraId: 'cam-1' },
+      stream: new FakeStream([a1, v1]),
+    }
+    const hook = harness.mount(() => useRoom({ session }))
+    t.after(() => hook.unmount())
+    await hook.flush()
+    assert.equal(hook.current.phase, 'joined')
+
+    pauseInterceptActive = true
+    testEnv.signalingInstances[0].opts.onNotification('mediaStalled', {})
+    await hook.flush(15)
+    assert.equal(hook.current.phase, 'reconnecting')
+    assert.equal(pauseResolvers.length, 2)
+
+    const toggleAudP = hook.current.toggleAudio()
+    const toggleVidP = hook.current.toggleVideo()
+    await hook.flush(5)
+
+    while (pauseResolvers.length) pauseResolvers.shift()()
+    await Promise.all([toggleAudP, toggleVidP])
+    await hook.flush(15)
+
+    assert.equal(hook.current.phase, 'joined')
+    assert.equal(hook.current.audioEnabled, true)
+    assert.equal(hook.current.videoEnabled, true)
+    const newAudProd = testEnv.sendTransports[1].producers.find((p) => !p.closed && p.track.kind === 'audio')
+    const newVidProd = testEnv.sendTransports[1].producers.find((p) => !p.closed && p.track.kind === 'video')
+    assert.ok(newAudProd)
+    assert.ok(newVidProd)
+    assert.equal(newAudProd.paused, false)
+    assert.equal(newVidProd.paused, false)
+    assert.equal(serverPaused.get(newAudProd.id), false)
+    assert.equal(serverPaused.get(newVidProd.id), false)
+  })
+
+  it('restores video track.enabled after toggleVideo OFF -> changeVideoDevice -> toggleVideo ON (Probe 6a)', async (t) => {
+    const v1 = new FakeTrack('video', 'cam-1-track')
+    const v2 = new FakeTrack('video', 'cam-2-track')
+    testEnv.onProduce = async (_tr, opts) => {
+      const p = new FakeProducer({
+        id: 'vprod-6a',
+        track: opts.track,
+        stopTracks: opts.stopTracks,
+        appData: opts.appData,
+      })
+      // имитируем мок/адаптер без побочной мутации track.enabled внутри pause/resume
+      p.pause = () => { p.pauseCalls += 1; p.paused = true }
+      p.resume = () => { p.resumeCalls += 1; p.paused = false }
+      return p
+    }
+    testEnv.onGetUserMedia = async () => new FakeStream([v2])
+
+    const session = {
+      roomId: 'r-probe-6a',
+      displayName: 'Alice',
+      audioEnabled: false,
+      videoEnabled: true,
+      devices: { micId: '', cameraId: 'cam-1' },
+      stream: new FakeStream([v1]),
+    }
+    const hook = harness.mount(() => useRoom({ session }))
+    t.after(() => hook.unmount())
+    await hook.flush()
+
+    const prod = testEnv.sendTransports[0].producers[0]
+    await hook.current.toggleVideo()
+    assert.equal(hook.current.videoEnabled, false)
+    assert.equal(v1.enabled, false)
+
+    await hook.current.changeVideoDevice('cam-2')
+    assert.equal(hook.current.localVideoTrack, v2)
+    assert.equal(v2.enabled, false)
+
+    await hook.current.toggleVideo()
+    await hook.flush()
+
+    assert.equal(hook.current.videoEnabled, true)
+    assert.equal(prod.paused, false)
+    assert.equal(prod.track, v2)
+    assert.equal(v2.enabled, true)
+  })
+
+  it('does not abort changeAudioDevice when toggleAudio runs during produceWithTimeout (TOGGLE_DURING_CHANGE_PRODUCE)', async (t) => {
+    const a1 = new FakeTrack('audio', 'mic-1-track')
+    const a2 = new FakeTrack('audio', 'mic-2-track')
+    const aToggle = new FakeTrack('audio', 'mic-toggle-track')
+    let resolveJoinProduce
+    let resolvePipeline2
+    let resolveChangeProduce
+    let prodCall = 0
+    let pipelineCall = 0
+    let gumCall = 0
+
+    testEnv.onCreatePipeline = (rawTrack) => {
+      pipelineCall += 1
+      const callNo = pipelineCall
+      const processedTrack = new FakeTrack('audio', `proc-${rawTrack.id}`)
+      const p = {
+        rawTrack,
+        track: processedTrack,
+        cleanedUp: false,
+        setEnabledCalls: [],
+        setEnabled(v) { this.setEnabledCalls.push(v) },
+        async setLevel() {},
+        cleanup() { this.cleanedUp = true; processedTrack.stop() },
+      }
+      testEnv.pipelines.push(p)
+      if (callNo === 1) return Promise.resolve(p)
+      return new Promise((res) => { resolvePipeline2 = () => res(p) })
+    }
+    testEnv.onGetUserMedia = async () => {
+      gumCall += 1
+      return new FakeStream([gumCall === 1 ? a2 : aToggle])
+    }
+    testEnv.onProduce = (_tr, opts) => {
+      prodCall += 1
+      const callNo = prodCall
+      if (callNo >= 3) {
+        return Promise.resolve(new FakeProducer({
+          id: `aprod-${callNo}`,
+          track: opts.track,
+          stopTracks: opts.stopTracks,
+          appData: opts.appData,
+        }))
+      }
+      return new Promise((res) => {
+        const finish = () => res(new FakeProducer({
+          id: `aprod-${callNo}`,
+          track: opts.track,
+          stopTracks: opts.stopTracks,
+          appData: opts.appData,
+        }))
+        if (callNo === 1) resolveJoinProduce = finish
+        else resolveChangeProduce = finish
+      })
+    }
+
+    const session = {
+      roomId: 'r-toggle-change-produce',
+      displayName: 'Alice',
+      audioEnabled: true,
+      videoEnabled: false,
+      devices: { micId: 'mic-1', cameraId: '' },
+      stream: new FakeStream([a1]),
+    }
+    const hook = harness.mount(() => useRoom({ session }))
+    t.after(() => hook.unmount())
+    await hook.flush(15)
+    assert.equal(typeof resolveJoinProduce, 'function')
+
+    // смена микрофона сбрасывает старый пайплайн (proc-a1 -> ended) и ждёт pipeline2
+    const changeP = hook.current.changeAudioDevice('mic-2')
+    await hook.flush(5)
+    assert.equal(typeof resolvePipeline2, 'function')
+
+    // joinAndPublish завершается без аудио-продюсера, т.к. proc-a1 остановлен сменой пайплайна
+    resolveJoinProduce()
+    await hook.flush(15)
+    assert.equal(hook.current.phase, 'joined')
+
+    // changeAudioDevice переходит в produceWithTimeout (prodCall === 2) с пустым webcam:audio
+    resolvePipeline2()
+    await hook.flush(10)
+    assert.equal(typeof resolveChangeProduce, 'function')
+
+    const toggleP1 = hook.current.toggleAudio()
+    const toggleP2 = hook.current.toggleAudio()
+    await hook.flush(5)
+
+    resolveChangeProduce()
+    await changeP
+    await Promise.all([toggleP1, toggleP2])
+    await hook.flush(10)
+
+    assert.equal(hook.current.selectedDevices.micId, 'mic-2')
+    assert.equal(hook.current.audioEnabled, false)
+    const liveAudProds = testEnv.sendTransports[0].producers.filter((p) => !p.closed && p.track.kind === 'audio')
+    assert.equal(liveAudProds.length, 1)
+    assert.equal(liveAudProds[0].track, testEnv.pipelines[1].track)
+    assert.equal(liveAudProds[0].paused, true)
+    assert.equal(a1.stopped, true)
+    assert.equal(a2.stopped, false)
+  })
+
+  it('prevents joinAndPublish convergence loop from reverting slow changeVideoDevice replaceTrack to v1 (Probe 6b)', async (t) => {
+    const a1 = new FakeTrack('audio', 'mic-1-track')
+    const v1 = new FakeTrack('video', 'cam-1-track')
+    const v2 = new FakeTrack('video', 'cam-2-track')
+    let resolveNewProdV2
+    let resolvePauseAudio
+    let pauseInterceptActive = false
+    let prodIdx = 0
+
+    const origSignalingRequest = testEnv.onSignalingRequest
+    testEnv.onSignalingRequest = async (method, data, client) => {
+      if (method === 'pauseProducer' && pauseInterceptActive) {
+        return new Promise((res) => { resolvePauseAudio = () => res({}) })
+      }
+      return origSignalingRequest(method, data, client)
+    }
+
+    testEnv.onProduce = (_tr, opts) => {
+      prodIdx += 1
+      const p = new FakeProducer({
+        id: `prod-6b-${prodIdx}`,
+        track: opts.track,
+        stopTracks: opts.stopTracks,
+        appData: opts.appData,
+      })
+      if (prodIdx === 4) {
+        p.replaceTrack = ({ track }) => {
+          p.replacedTracks.push(track)
+          p.track = track
+          if (track === v2) {
+            return new Promise((res) => { resolveNewProdV2 = res })
+          }
+          return Promise.resolve()
+        }
+      }
+      return Promise.resolve(p)
+    }
+    testEnv.onGetUserMedia = async () => new FakeStream([v2])
+
+    const session = {
+      roomId: 'r-probe-6b',
+      displayName: 'Alice',
+      audioEnabled: false,
+      videoEnabled: true,
+      devices: { micId: 'mic-1', cameraId: 'cam-1' },
+      stream: new FakeStream([a1, v1]),
+    }
+    const hook = harness.mount(() => useRoom({ session }))
+    t.after(() => hook.unmount())
+    await hook.flush()
+
+    pauseInterceptActive = true
+    testEnv.signalingInstances[0].opts.onNotification('mediaStalled', {})
+    await hook.flush(15)
+    assert.equal(typeof resolvePauseAudio, 'function')
+
+    // пока цикл сходимости ждёт pauseProducer по аудио, changeVideoDevice запускает медленный replaceTrack(v2)
+    const changeP = hook.current.changeVideoDevice('cam-2')
+    await hook.flush(10)
+    const newProd = testEnv.sendTransports[1].producers.find((p) => !p.closed && p.track.kind === 'video')
+    assert.ok(newProd)
+    assert.equal(typeof resolveNewProdV2, 'function')
+
+    // цикл сходимости продолжает итерацию, пока replaceTrack(v2) ещё не завершился
+    resolvePauseAudio()
+    await hook.flush(15)
+
+    resolveNewProdV2()
+    await changeP
+    await hook.flush(15)
+
+    assert.equal(hook.current.phase, 'joined')
+    assert.equal(hook.current.localVideoTrack, v2)
+    assert.equal(newProd.track, v2)
+    assert.equal(newProd.track.stopped, false)
+    assert.equal(v1.stopped, true)
+    assert.equal(v2.stopped, false)
+    assert.deepEqual(newProd.replacedTracks, [v2])
   })
 })
