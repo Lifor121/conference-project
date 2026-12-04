@@ -9,6 +9,9 @@ import {
   VideoIcon,
 } from './icons.jsx'
 
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+
 export default function SettingsModal({
   isOpen,
   onClose,
@@ -24,12 +27,18 @@ export default function SettingsModal({
   onSelectTheme,
 }) {
   const modalRef = useRef(null)
+  const onCloseRef = useRef(onClose)
+  useEffect(() => { onCloseRef.current = onClose }, [onClose])
   const [devices, setDevices] = useState({ cameras: [], mics: [] })
   const [switchingMic, setSwitchingMic] = useState(false)
   const [switchingCamera, setSwitchingCamera] = useState(false)
+  const [deviceError, setDeviceError] = useState(null)
 
   useEffect(() => {
-    if (!isOpen) return
+    if (!isOpen) {
+      setDeviceError(null)
+      return
+    }
 
     let alive = true
     async function loadDevices() {
@@ -58,12 +67,40 @@ export default function SettingsModal({
   useEffect(() => {
     if (!isOpen) return
 
+    const prevFocus = typeof document !== 'undefined' ? document.activeElement : null
+    const focusables = modalRef.current?.querySelectorAll(FOCUSABLE_SELECTOR)
+    const initialTarget = focusables?.[0] || modalRef.current
+    initialTarget?.focus?.()
+
     function handleKeyDown(e) {
-      if (e.key === 'Escape') onClose()
+      if (e.key === 'Escape') {
+        onCloseRef.current()
+        return
+      }
+      if (e.key === 'Tab' && modalRef.current) {
+        const nodes = [...modalRef.current.querySelectorAll(FOCUSABLE_SELECTOR)]
+        if (nodes.length === 0) {
+          e.preventDefault()
+          modalRef.current.focus?.()
+          return
+        }
+        const first = nodes[0]
+        const last = nodes[nodes.length - 1]
+        const active = document.activeElement
+        if (e.shiftKey) {
+          if (active === first || !modalRef.current.contains(active)) {
+            e.preventDefault()
+            last.focus?.()
+          }
+        } else if (active === last || !modalRef.current.contains(active)) {
+          e.preventDefault()
+          first.focus?.()
+        }
+      }
     }
     function handlePointerDown(e) {
       if (modalRef.current && !modalRef.current.contains(e.target)) {
-        onClose()
+        onCloseRef.current()
       }
     }
 
@@ -73,15 +110,19 @@ export default function SettingsModal({
     return () => {
       window.removeEventListener('keydown', handleKeyDown)
       window.removeEventListener('pointerdown', handlePointerDown)
+      prevFocus?.focus?.()
     }
-  }, [isOpen, onClose])
+  }, [isOpen])
 
   if (!isOpen) return null
 
   async function handleMicChange(deviceId) {
     setSwitchingMic(true)
+    setDeviceError(null)
     try {
       await onSelectMic(deviceId)
+    } catch (err) {
+      setDeviceError(err?.message || 'Не удалось переключить микрофон')
     } finally {
       setSwitchingMic(false)
     }
@@ -89,8 +130,11 @@ export default function SettingsModal({
 
   async function handleCameraChange(deviceId) {
     setSwitchingCamera(true)
+    setDeviceError(null)
     try {
       await onSelectCamera(deviceId)
+    } catch (err) {
+      setDeviceError(err?.message || 'Не удалось переключить камеру')
     } finally {
       setSwitchingCamera(false)
     }
@@ -108,6 +152,9 @@ export default function SettingsModal({
     { value: 'system', label: 'Авто', icon: MonitorIcon },
   ]
 
+  const hasMic = devices.mics.some((d) => d.deviceId === selectedMicId)
+  const hasCamera = devices.cameras.some((d) => d.deviceId === selectedCameraId)
+
   return (
     <div className="room-modal-backdrop">
       <div
@@ -116,6 +163,7 @@ export default function SettingsModal({
         role="dialog"
         aria-modal="true"
         aria-label="Настройки"
+        tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
       >
         <header className="settings-modal-header">
@@ -148,18 +196,25 @@ export default function SettingsModal({
               <select
                 id="settings-mic-select"
                 className="settings-select"
-                value={selectedMicId || ''}
+                value={hasMic ? selectedMicId : ''}
                 disabled={switchingMic}
                 onChange={(e) => handleMicChange(e.target.value)}
               >
                 {devices.mics.length === 0 ? (
                   <option value="">По умолчанию</option>
                 ) : (
-                  devices.mics.map((d) => (
-                    <option key={d.deviceId} value={d.deviceId}>
-                      {d.label || `Микрофон (${d.deviceId.slice(0, 6)})`}
-                    </option>
-                  ))
+                  <>
+                    {!hasMic && (
+                      <option value="" disabled>
+                        {selectedMicId ? 'Устройство отключено' : 'По умолчанию'}
+                      </option>
+                    )}
+                    {devices.mics.map((d) => (
+                      <option key={d.deviceId} value={d.deviceId}>
+                        {d.label || `Микрофон (${d.deviceId.slice(0, 6)})`}
+                      </option>
+                    ))}
+                  </>
                 )}
               </select>
             </div>
@@ -172,21 +227,33 @@ export default function SettingsModal({
               <select
                 id="settings-camera-select"
                 className="settings-select"
-                value={selectedCameraId || ''}
+                value={hasCamera ? selectedCameraId : ''}
                 disabled={switchingCamera}
                 onChange={(e) => handleCameraChange(e.target.value)}
               >
                 {devices.cameras.length === 0 ? (
                   <option value="">По умолчанию</option>
                 ) : (
-                  devices.cameras.map((d) => (
-                    <option key={d.deviceId} value={d.deviceId}>
-                      {d.label || `Камера (${d.deviceId.slice(0, 6)})`}
-                    </option>
-                  ))
+                  <>
+                    {!hasCamera && (
+                      <option value="" disabled>
+                        {selectedCameraId ? 'Устройство отключено' : 'По умолчанию'}
+                      </option>
+                    )}
+                    {devices.cameras.map((d) => (
+                      <option key={d.deviceId} value={d.deviceId}>
+                        {d.label || `Камера (${d.deviceId.slice(0, 6)})`}
+                      </option>
+                    ))}
+                  </>
                 )}
               </select>
             </div>
+            {deviceError && (
+              <p className="settings-error" role="alert">
+                {deviceError}
+              </p>
+            )}
           </section>
 
           <section className="settings-section">
@@ -219,7 +286,7 @@ export default function SettingsModal({
                 <span className="settings-sublabel">Уровень подавления</span>
                 <div className="settings-segmented-control" role="radiogroup">
                   {attenuationLevels.map((lvl) => {
-                    const isSelected = (attenuationDb || 25) === lvl.value
+                    const isSelected = (attenuationDb ?? 25) === lvl.value
                     return (
                       <button
                         key={lvl.value}

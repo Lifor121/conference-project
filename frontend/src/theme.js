@@ -1,23 +1,28 @@
 import { useEffect, useState } from 'react'
 
 const THEME_KEY = 'pettyconf:theme' // 'system' | 'light' | 'dark'
+const VALID_THEMES = new Set(['system', 'light', 'dark'])
 
 export function getSavedTheme() {
   try {
-    return localStorage.getItem(THEME_KEY) || localStorage.getItem('vc:theme') || 'system'
+    const saved = localStorage.getItem(THEME_KEY) || localStorage.getItem('vc:theme') || 'system'
+    return VALID_THEMES.has(saved) ? saved : 'system'
   } catch {
     return 'system'
   }
 }
 
 export function applyTheme(theme) {
-  let effectiveTheme = theme
-  if (theme === 'system') {
+  const safeTheme = VALID_THEMES.has(theme) ? theme : 'system'
+  let effectiveTheme = safeTheme
+  if (safeTheme === 'system') {
     effectiveTheme = window.matchMedia?.('(prefers-color-scheme: dark)').matches
       ? 'dark'
       : 'light'
   }
-  document.documentElement.setAttribute('data-theme', effectiveTheme)
+  if (document.documentElement.getAttribute('data-theme') !== effectiveTheme) {
+    document.documentElement.setAttribute('data-theme', effectiveTheme)
+  }
 }
 
 export function useTheme() {
@@ -35,13 +40,13 @@ export function useTheme() {
   }, [theme])
 
   function setTheme(newTheme) {
+    const safeTheme = VALID_THEMES.has(newTheme) ? newTheme : 'system'
     try {
-      localStorage.setItem(THEME_KEY, newTheme)
+      localStorage.setItem(THEME_KEY, safeTheme)
     } catch {
       // хранилище может быть заблокировано в приватном режиме
     }
-    setThemeState(newTheme)
-    applyTheme(newTheme)
+    setThemeState(safeTheme)
   }
 
   function cycleTheme() {

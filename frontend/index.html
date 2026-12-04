@@ -8,6 +8,17 @@
     <link rel="preload" href="/fonts/fira-sans-cyrillic-400.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="preload" href="/fonts/fira-sans-latin-400.woff2" as="font" type="font/woff2" crossorigin />
     <title>PettyConf — видеовстречи</title>
+    <script>
+      var t = 'system'
+      try {
+        t = localStorage.getItem('pettyconf:theme') || localStorage.getItem('vc:theme') || 'system'
+      } catch {}
+      if (t !== 'light' && t !== 'dark' && t !== 'system') t = 'system'
+      var eff = t === 'system'
+        ? (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+        : t
+      document.documentElement.setAttribute('data-theme', eff)
+    </script>
   </head>
   <body>
     <div id="root"></div>

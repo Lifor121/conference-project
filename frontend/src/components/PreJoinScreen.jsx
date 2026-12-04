@@ -15,20 +15,37 @@ import {
 } from '../audio/deepFilterNet.js'
 
 const DEFAULT_NAME = 'Гость'
+const DISPLAY_NAME_KEY = 'pettyconf:displayName'
+
+function getSavedDisplayName() {
+  try {
+    return localStorage.getItem(DISPLAY_NAME_KEY) || localStorage.getItem('vc:displayName') || ''
+  } catch {
+    return ''
+  }
+}
+
+function saveDisplayName(name) {
+  try {
+    localStorage.setItem(DISPLAY_NAME_KEY, name)
+  } catch {
+    // хранилище может быть заблокировано в приватном режиме
+  }
+}
 
 export default function PreJoinScreen({ roomId, onJoin }) {
   const videoRef = useRef(null)
   const streamRef = useRef(null)
-  if (streamRef.current === null) streamRef.current = new MediaStream()
   const handedOffRef = useRef(false)
   const aliveRef = useRef(true)
+  const acquireSeqRef = useRef({ audio: 0, video: 0 })
 
-  const [displayName, setDisplayName] = useState(
-    () =>
-      localStorage.getItem('pettyconf:displayName') ||
-      localStorage.getItem('vc:displayName') ||
-      '',
-  )
+  const getStream = useCallback(() => {
+    if (!streamRef.current) streamRef.current = new MediaStream()
+    return streamRef.current
+  }, [])
+
+  const [displayName, setDisplayName] = useState(getSavedDisplayName)
   const [audio, setAudio] = useState({ status: 'requesting', on: true, error: null })
   const [video, setVideo] = useState({ status: 'requesting', on: true, error: null })
   const [selected, setSelected] = useState({ cameraId: '', micId: '' })
@@ -36,9 +53,10 @@ export default function PreJoinScreen({ roomId, onJoin }) {
   const [copied, setCopied] = useState(false)
   const [deepFilter, setDeepFilter] = useState(() => getSavedDeepFilterEnabled())
   const deepFilterRef = useRef(deepFilter)
-  deepFilterRef.current = deepFilter
+  useEffect(() => { deepFilterRef.current = deepFilter }, [deepFilter])
 
   const acquire = useCallback(async (kind, deviceId) => {
+    const seq = ++acquireSeqRef.current[kind]
     const setState = kind === 'audio' ? setAudio : setVideo
     setState((s) => ({ ...s, status: 'requesting', error: null }))
     try {
@@ -53,24 +71,25 @@ export default function PreJoinScreen({ roomId, onJoin }) {
               },
             }
           : { video: deviceId ? { deviceId: { exact: deviceId } } : true }
-      const stream = await navigator.mediaDevices.getUserMedia(constraints)
-      const track = stream.getTracks()[0]
-      if (!aliveRef.current) {
-        track.stop()
+      const mediaStream = await navigator.mediaDevices.getUserMedia(constraints)
+      const track = mediaStream.getTracks()[0]
+      if (!aliveRef.current || seq !== acquireSeqRef.current[kind]) {
+        mediaStream.getTracks().forEach((t) => t.stop())
         return
       }
 
-      const old = streamRef.current.getTracks().find((t) => t.kind === kind)
+      const stream = getStream()
+      const old = stream.getTracks().find((t) => t.kind === kind)
       if (old) {
-        streamRef.current.removeTrack(old)
+        stream.removeTrack(old)
         old.stop()
       }
-      streamRef.current.addTrack(track)
+      stream.addTrack(track)
       track.enabled = true
       setState((s) => ({ ...s, status: 'ready', error: null }))
 
       const all = await navigator.mediaDevices.enumerateDevices()
-      if (!aliveRef.current) return
+      if (!aliveRef.current || seq !== acquireSeqRef.current[kind]) return
       setDevices({
         cameras: all.filter((d) => d.kind === 'videoinput'),
         mics: all.filter((d) => d.kind === 'audioinput'),
@@ -82,33 +101,39 @@ export default function PreJoinScreen({ roomId, onJoin }) {
           : { ...prev, micId: usedId ?? prev.micId },
       )
     } catch (e) {
-      if (!aliveRef.current) return
+      if (!aliveRef.current || seq !== acquireSeqRef.current[kind]) return
       if (e.name === 'NotAllowedError') {
         setState((s) => ({ ...s, status: 'denied' }))
       } else {
         setState((s) => ({ ...s, status: 'error', error: `${e.name}: ${e.message}` }))
       }
     }
-  }, [])
+  }, [getStream])
 
   useEffect(() => {
     aliveRef.current = true
+    getStream()
     acquire('audio')
     acquire('video')
     return () => {
       aliveRef.current = false
-      if (!handedOffRef.current) {
-        streamRef.current.getTracks().forEach((t) => t.stop())
+      if (!handedOffRef.current && streamRef.current) {
+        for (const t of streamRef.current.getTracks()) {
+          streamRef.current.removeTrack(t)
+          t.stop()
+        }
       }
     }
-  }, [acquire])
+  }, [acquire, getStream])
 
   useEffect(() => {
-    if (videoRef.current) videoRef.current.srcObject = streamRef.current
+    if (videoRef.current && streamRef.current) {
+      videoRef.current.srcObject = streamRef.current
+    }
   }, [video.status])
 
   function toggle(kind) {
-    const track = streamRef.current.getTracks().find((t) => t.kind === kind)
+    const track = streamRef.current?.getTracks().find((t) => t.kind === kind)
     if (!track) return
     track.enabled = !track.enabled
     ;(kind === 'audio' ? setAudio : setVideo)((s) => ({ ...s, on: track.enabled }))
@@ -134,11 +159,8 @@ export default function PreJoinScreen({ roomId, onJoin }) {
 
   function handleJoin() {
     const name = displayName.trim()
-    if (name) {
-      localStorage.setItem('pettyconf:displayName', name)
-      localStorage.setItem('vc:displayName', name)
-    }
-    const stream = streamRef.current
+    if (name) saveDisplayName(name)
+    const stream = getStream()
     handedOffRef.current = true
     onJoin({
       roomId,

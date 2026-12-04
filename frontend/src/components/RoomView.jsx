@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useRoom } from '../room/useRoom.js'
 import { useAudioActivity } from '../room/useAudioActivity.js'
+import {
+  createAudioSinkController,
+  isAutoplayBlocked,
+  subscribeAutoplayBlocked,
+  unlockAutoplayAudio,
+} from '../audio/audioSink.js'
 import { useTheme } from '../theme.js'
 import CatLogo from './CatLogo.jsx'
 import SettingsModal from './SettingsModal.jsx'
@@ -186,75 +192,26 @@ function VideoTile({
 
 function AudioSink({ track, volume = 100, muted = false }) {
   const ref = useRef(null)
-  const ctxRef = useRef(null)
-  const sourceRef = useRef(null)
-  const gainRef = useRef(null)
+  const sinkRef = useRef(null)
+  const levelRef = useRef({ volume, muted })
+
+  useEffect(() => {
+    levelRef.current = { volume, muted }
+    sinkRef.current?.setLevel({ volume, muted })
+  }, [volume, muted])
 
   useEffect(() => {
     const el = ref.current
     if (!el || !track) return
-    el.srcObject = new MediaStream([track])
-    el.play().catch(() => {
-      el.muted = true
-      el.play().catch(() => {})
-    })
+    const ctrl = createAudioSinkController(el, track)
+    sinkRef.current = ctrl
+    ctrl.setLevel(levelRef.current)
+    ctrl.start()
     return () => {
-      el.srcObject = null
-      if (sourceRef.current) {
-        try { sourceRef.current.disconnect() } catch { /* уже отключён */ }
-        sourceRef.current = null
-      }
-      if (gainRef.current) {
-        try { gainRef.current.disconnect() } catch { /* уже отключён */ }
-        gainRef.current = null
-      }
-      if (ctxRef.current) {
-        ctxRef.current.close().catch(() => {})
-        ctxRef.current = null
-      }
+      sinkRef.current = null
+      ctrl.destroy()
     }
   }, [track])
-
-  useEffect(() => {
-    const el = ref.current
-    if (!el) return
-    const isMuted = Boolean(muted)
-
-    if (volume <= 100 && !ctxRef.current) {
-      el.volume = Math.max(0, Math.min(1, volume / 100))
-      el.muted = isMuted
-      return
-    }
-
-    // Усиление >100% невозможно через <audio>, поэтому переключаемся на Web Audio GainNode
-    if (!ctxRef.current && track) {
-      const AudioCtx = window.AudioContext || window.webkitAudioContext
-      if (AudioCtx) {
-        const ctx = new AudioCtx()
-        const source = ctx.createMediaStreamSource(new MediaStream([track]))
-        const gain = ctx.createGain()
-        source.connect(gain)
-        gain.connect(ctx.destination)
-        ctxRef.current = ctx
-        sourceRef.current = source
-        gainRef.current = gain
-      }
-    }
-
-    if (ctxRef.current) {
-      if (ctxRef.current.state === 'suspended') {
-        ctxRef.current.resume().catch(() => {})
-      }
-      // Звук идёт через Web Audio — глушим html-элемент во избежание дублирования
-      el.muted = true
-      if (gainRef.current) {
-        gainRef.current.gain.value = isMuted ? 0 : Math.max(0, volume / 100)
-      }
-    } else {
-      el.volume = Math.max(0, Math.min(1, volume / 100))
-      el.muted = isMuted
-    }
-  }, [volume, muted, track])
 
   if (!track) return null
   return <audio ref={ref} autoPlay />
@@ -302,7 +259,6 @@ function RemoteScreenTile({
   onWatch,
   onStopWatch,
   onContextMenu,
-  userMuted,
   fittedStyle,
   onAspectRatioChange,
 }) {
@@ -348,13 +304,6 @@ function RemoteScreenTile({
         </div>
         <div className="tile-info-badge">
           <ScreenShareIcon size={13} className="badge-screen-icon" />
-          {userMuted && (
-            <VolumeOffIcon
-              size={14}
-              className="badge-user-muted-icon"
-              title="Вы заглушили этот стрим"
-            />
-          )}
           <span className="badge-name">{peer.displayName} · Экран</span>
         </div>
       </div>
@@ -371,7 +320,6 @@ function RemoteScreenTile({
       isScreen={true}
       isThumbnail={isThumbnail}
       isFocused={isFocused}
-      userMuted={userMuted}
       onClick={onFocus}
       onContextMenu={onContextMenu}
       fittedStyle={fittedStyle}
@@ -484,7 +432,35 @@ function TileContextMenu({
             <span>{videoEnabled ? 'Выключить камеру' : 'Включить камеру'}</span>
           </button>
         </div>
-      ) : isLocalScreen ? null : (
+      ) : isLocalScreen ? null : menu.type === 'remote-screen' ? (
+        <div className="menu-actions">
+          {isWatching ? (
+            <button
+              type="button"
+              className="menu-item-btn danger-text"
+              onClick={() => {
+                onStopWatch()
+                onClose()
+              }}
+            >
+              <ScreenShareIcon size={16} />
+              <span>Прекратить просмотр</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="menu-item-btn accent-text"
+              onClick={() => {
+                onWatch()
+                onClose()
+              }}
+            >
+              <PlayIcon size={16} />
+              <span>Смотреть стрим</span>
+            </button>
+          )}
+        </div>
+      ) : (
         <>
           <div className="menu-volume-section">
             <div className="menu-volume-header">
@@ -522,34 +498,6 @@ function TileContextMenu({
               {isMuted ? <VolumeIcon size={16} /> : <VolumeOffIcon size={16} />}
               <span>{isMuted ? 'Включить звук' : 'Заглушить'}</span>
             </button>
-
-            {menu.type === 'remote-screen' && (
-              isWatching ? (
-                <button
-                  type="button"
-                  className="menu-item-btn danger-text"
-                  onClick={() => {
-                    onStopWatch()
-                    onClose()
-                  }}
-                >
-                  <ScreenShareIcon size={16} />
-                  <span>Прекратить просмотр</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="menu-item-btn accent-text"
-                  onClick={() => {
-                    onWatch()
-                    onClose()
-                  }}
-                >
-                  <PlayIcon size={16} />
-                  <span>Смотреть стрим</span>
-                </button>
-              )
-            )}
           </div>
         </>
       )}
@@ -578,6 +526,9 @@ export default function RoomView({ session, onLeave }) {
     phase,
     error,
     remotePeers,
+    watchedScreens,
+    watchScreen,
+    unwatchScreen,
     audioEnabled,
     videoEnabled,
     localVideoTrack,
@@ -604,11 +555,26 @@ export default function RoomView({ session, onLeave }) {
   const [copied, setCopied] = useState(false)
   const [focusedTileId, setFocusedTileId] = useState(null)
   const [focusedAspectRatio, setFocusedAspectRatio] = useState(null)
-  const [watchedStreams, setWatchedStreams] = useState(() => new Set())
   const [contextMenu, setContextMenu] = useState(null)
   const [volumeMap, setVolumeMap] = useState({})
   const [mutedMap, setMutedMap] = useState({})
+  const [autoplayBlocked, setAutoplayBlocked] = useState(isAutoplayBlocked)
   const localSpeaking = useAudioActivity(localAudioTrack, audioEnabled)
+
+  useEffect(() => {
+    setAutoplayBlocked(isAutoplayBlocked())
+    return subscribeAutoplayBlocked(setAutoplayBlocked)
+  }, [])
+
+  useEffect(() => {
+    if (!autoplayBlocked) return
+    window.addEventListener('pointerdown', unlockAutoplayAudio, { passive: true })
+    window.addEventListener('keydown', unlockAutoplayAudio, { passive: true })
+    return () => {
+      window.removeEventListener('pointerdown', unlockAutoplayAudio)
+      window.removeEventListener('keydown', unlockAutoplayAudio)
+    }
+  }, [autoplayBlocked])
 
   useEffect(() => {
     setFocusedAspectRatio(null)
@@ -641,23 +607,6 @@ export default function RoomView({ session, onLeave }) {
     setContextMenu({ x, y, ...targetInfo })
   }, [])
 
-  // Удаляем из watchedStreams стримы, показ которых завершился
-  useEffect(() => {
-    setWatchedStreams((prev) => {
-      let changed = false
-      const next = new Set(prev)
-      for (const id of next) {
-        const peerId = id.slice(0, -7)
-        const peer = remotePeers.find((p) => p.id === peerId)
-        if (!peer || !peer.tracks['screen:video']) {
-          next.delete(id)
-          changed = true
-        }
-      }
-      return changed ? next : prev
-    })
-  }, [remotePeers])
-
   const [showReconnectOverlay, setShowReconnectOverlay] = useState(false)
   useEffect(() => {
     if (phase !== 'reconnecting') {
@@ -680,7 +629,7 @@ export default function RoomView({ session, onLeave }) {
     ...(screenEnabled && localScreenTrack ? ['screen-local'] : []),
     ...remotePeers.flatMap((p) => [
       p.id,
-      ...(p.tracks['screen:video'] ? [`${p.id}-screen`] : []),
+      ...(p.screenProducerId || p.tracks['screen:video'] ? [`${p.id}-screen`] : []),
     ]),
   ], [screenEnabled, localScreenTrack, remotePeers])
 
@@ -748,8 +697,8 @@ export default function RoomView({ session, onLeave }) {
     if (id.endsWith('-screen')) {
       const peerId = id.slice(0, -7)
       const peer = remotePeers.find((p) => p.id === peerId)
-      if (!peer || !peer.tracks['screen:video']) return null
-      const isWatching = watchedStreams.has(id)
+      if (!peer || (!peer.screenProducerId && !peer.tracks['screen:video'])) return null
+      const isWatching = watchedScreens.has(peerId)
       return (
         <RemoteScreenTile
           key={id}
@@ -757,17 +706,10 @@ export default function RoomView({ session, onLeave }) {
           isThumbnail={isThumbnail}
           isFocused={isFocused}
           isWatching={isWatching}
-          userMuted={isMuted(id)}
           fittedStyle={fittedStyle}
           onAspectRatioChange={isFocused ? setFocusedAspectRatio : undefined}
-          onWatch={() => setWatchedStreams((prev) => new Set([...prev, id]))}
-          onStopWatch={() =>
-            setWatchedStreams((prev) => {
-              const next = new Set(prev)
-              next.delete(id)
-              return next
-            })
-          }
+          onWatch={() => watchScreen(peerId)}
+          onStopWatch={() => unwatchScreen(peerId)}
           onFocus={handleToggle}
           onContextMenu={(e) =>
             handleContextMenu(e, {
@@ -911,20 +853,16 @@ export default function RoomView({ session, onLeave }) {
         />
       ))}
 
-      {remotePeers.map((p) => {
-        const screenAudio = p.tracks['screen:audio']
-        if (!screenAudio) return null
-        const streamId = `${p.id}-screen`
-        if (!watchedStreams.has(streamId)) return null
-        return (
-          <AudioSink
-            key={streamId}
-            track={screenAudio}
-            volume={getVolume(streamId)}
-            muted={isMuted(streamId)}
-          />
-        )
-      })}
+      {autoplayBlocked && (
+        <button
+          type="button"
+          className="autoplay-unmute-banner"
+          onClick={unlockAutoplayAudio}
+        >
+          <VolumeOffIcon size={16} />
+          <span>Браузер заблокировал звук — нажмите, чтобы включить</span>
+        </button>
+      )}
 
       <footer className="room-bottom-dock">
         <div className="dock-container">
@@ -942,7 +880,7 @@ export default function RoomView({ session, onLeave }) {
             type="button"
             className={`dock-btn ${audioEnabled ? 'active' : 'danger-state'}`}
             onClick={toggleAudio}
-            disabled={!joined}
+            disabled={phase === 'connecting'}
             title={audioEnabled ? 'Выключить микрофон' : 'Включить микрофон'}
           >
             {audioEnabled ? <MicIcon size={22} /> : <MicOffIcon size={22} />}
@@ -952,7 +890,7 @@ export default function RoomView({ session, onLeave }) {
             type="button"
             className={`dock-btn ${videoEnabled ? 'active' : 'danger-state'}`}
             onClick={toggleVideo}
-            disabled={!joined}
+            disabled={phase === 'connecting'}
             title={videoEnabled ? 'Выключить камеру' : 'Включить камеру'}
           >
             {videoEnabled ? <VideoIcon size={22} /> : <VideoOffIcon size={22} />}
@@ -963,7 +901,7 @@ export default function RoomView({ session, onLeave }) {
               type="button"
               className={`dock-btn ${screenEnabled ? 'screen-active' : 'secondary'}`}
               onClick={toggleScreenShare}
-              disabled={!joined}
+              disabled={phase === 'connecting' || (phase === 'reconnecting' && !screenEnabled)}
               title={screenEnabled ? 'Остановить демонстрацию' : 'Демонстрация экрана'}
             >
               {screenEnabled ? <ScreenShareOffIcon size={22} /> : <ScreenShareIcon size={22} />}
@@ -993,15 +931,9 @@ export default function RoomView({ session, onLeave }) {
           onToggleFocus={() => {
             setFocusedTileId((prev) => (prev === contextMenu.id ? null : contextMenu.id))
           }}
-          isWatching={watchedStreams.has(contextMenu.id)}
-          onWatch={() => setWatchedStreams((prev) => new Set([...prev, contextMenu.id]))}
-          onStopWatch={() =>
-            setWatchedStreams((prev) => {
-              const next = new Set(prev)
-              next.delete(contextMenu.id)
-              return next
-            })
-          }
+          isWatching={contextMenu.type === 'remote-screen' && watchedScreens.has(contextMenu.peerId)}
+          onWatch={() => watchScreen(contextMenu.peerId)}
+          onStopWatch={() => unwatchScreen(contextMenu.peerId)}
           audioEnabled={audioEnabled}
           videoEnabled={videoEnabled}
           toggleAudio={toggleAudio}
