@@ -44,7 +44,10 @@ jobs:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
+          command_timeout: 15m
           script: |
+            set -eu
+
             if [ ! -f /opt/pettyconf/.env ] && [ -f /opt/vc/.env ]; then
               cp /opt/vc/.env /opt/pettyconf/.env
             fi
@@ -56,14 +59,27 @@ jobs:
               exit 1
             fi
 
+            echo "==> docker login"
             echo "${{ secrets.GHCR_TOKEN }}" | docker login ghcr.io -u ${{ secrets.GHCR_USER }} --password-stdin
+
+            echo "==> docker compose pull"
             docker compose -f docker-compose.prod.yml pull
-            docker compose -f docker-compose.prod.yml up -d
+
+            echo "==> docker compose up"
+            docker compose -f docker-compose.prod.yml up -d --remove-orphans
+
             # конфиг nginx примонтирован с хоста (bind mount): up -d не видит
             # его изменения и не перезапускает сервис. Перезапускаем сами —
             # nginx перечитает конфиг и заново резолвит апстримы
+            echo "==> restart nginx"
             docker compose -f docker-compose.prod.yml restart nginx
+
+            echo "==> alembic upgrade head"
             docker compose -f docker-compose.prod.yml exec -T backend alembic upgrade head
+
+            echo "==> docker image prune"
+            docker image prune -f
 
             echo "--- статус ---"
             docker compose -f docker-compose.prod.yml ps
+            df -h /
