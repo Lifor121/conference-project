@@ -1,16 +1,46 @@
 import { useEffect, useState } from 'react'
 
 let sharedAudioContext = null
+let resumeListenerAttached = false
+
+function detachResumeListeners() {
+  if (!resumeListenerAttached || typeof window === 'undefined') return
+  window.removeEventListener('click', resumeSharedContext)
+  window.removeEventListener('keydown', resumeSharedContext)
+  resumeListenerAttached = false
+}
+
+function resumeSharedContext() {
+  if (!sharedAudioContext || sharedAudioContext.state === 'closed' || sharedAudioContext.state === 'running') {
+    detachResumeListeners()
+    return
+  }
+  if (sharedAudioContext.state === 'suspended') {
+    sharedAudioContext.resume().then(() => {
+      if (sharedAudioContext?.state === 'running') {
+        detachResumeListeners()
+      }
+    }).catch(() => {})
+  }
+}
 
 function getAudioContext() {
   if (typeof window === 'undefined') return null
   try {
     if (!sharedAudioContext || sharedAudioContext.state === 'closed') {
+      detachResumeListeners()
       const AudioCtx = window.AudioContext || window.webkitAudioContext
       if (AudioCtx) sharedAudioContext = new AudioCtx()
     }
     if (sharedAudioContext && sharedAudioContext.state === 'suspended') {
       sharedAudioContext.resume().catch(() => {})
+      if (!resumeListenerAttached) {
+        window.addEventListener('click', resumeSharedContext)
+        window.addEventListener('keydown', resumeSharedContext)
+        resumeListenerAttached = true
+      }
+    } else if (sharedAudioContext && sharedAudioContext.state === 'running') {
+      detachResumeListeners()
     }
   } catch {
     return null
@@ -56,6 +86,10 @@ export function useAudioActivity(track, enabled = true, threshold = 16) {
     }
 
     const buffer = new Uint8Array(analyser.frequencyBinCount)
+    // Усредняем только голосовой диапазон (~300–3750 Гц), исключая DC-бин 0 и ВЧ-шум
+    const binHz = (ctx.sampleRate || 48000) / analyser.fftSize
+    const startBin = Math.min(buffer.length - 1, Math.max(1, Math.floor(300 / binHz)))
+    const endBin = Math.max(startBin + 1, Math.min(buffer.length, Math.ceil(3750 / binHz)))
 
     const checkVolume = () => {
       if (disposed) return
@@ -68,10 +102,10 @@ export function useAudioActivity(track, enabled = true, threshold = 16) {
       analyser.getByteFrequencyData(buffer)
 
       let sum = 0
-      for (let i = 0; i < buffer.length; i++) {
+      for (let i = startBin; i < endBin; i++) {
         sum += buffer[i]
       }
-      const avg = sum / buffer.length
+      const avg = sum / (endBin - startBin)
       const now = Date.now()
 
       if (avg >= threshold) {

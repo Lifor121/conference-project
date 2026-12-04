@@ -35,8 +35,9 @@ export function setSavedDeepFilterEnabled(enabled) {
 export function getSavedAttenuationDb() {
   try {
     const val = localStorage.getItem(ATTENUATION_KEY)
+    if (val === null || val === '') return DEFAULT_ATTENUATION_DB
     const num = Number(val)
-    return num && !isNaN(num) ? num : DEFAULT_ATTENUATION_DB
+    return Number.isFinite(num) ? num : DEFAULT_ATTENUATION_DB
   } catch {
     return DEFAULT_ATTENUATION_DB
   }
@@ -88,8 +89,11 @@ export async function createDeepFilterPipeline(rawTrack, options = {}) {
   let wetGain = null
   let workletHandle = null
   let processedTrack = null
+  let disposed = false
+  let levelSeq = 0
   let isEnabled = options.enabled ?? getSavedDeepFilterEnabled()
   let currentAttenuationDb = options.speechAttenuationDb ?? getSavedAttenuationDb()
+  let targetAttenuationDb = currentAttenuationDb
 
   const resumeContext = () => {
     if (audioContext && audioContext.state === 'suspended') {
@@ -127,12 +131,18 @@ export async function createDeepFilterPipeline(rawTrack, options = {}) {
     dryGain.connect(destNode)
 
     workletHandle = await createDeepFilterNetAudioWorklet(audioContext, {
-      speechAttenuationDb: currentAttenuationDb,
-      pauseAttenuationDb: Math.min(currentAttenuationDb + 20, 60),
       bypassUntilReady: true,
       readyTimeoutMs: 15000,
       ...options,
+      speechAttenuationDb: currentAttenuationDb,
+      pauseAttenuationDb: options.pauseAttenuationDb ?? Math.min(currentAttenuationDb + 20, 60),
     })
+    // Гасим необработанный rejection ready, если пайплайн закроют до готовности ворклета
+    workletHandle?.ready?.catch?.(() => {})
+
+    if (rawTrack.readyState === 'ended') {
+      throw new Error('Raw audio track ended during initialization')
+    }
 
     // Фильтрованный путь (wet, через DeepFilterNet)
     sourceNode.connect(workletHandle.node)
@@ -160,66 +170,81 @@ export async function createDeepFilterPipeline(rawTrack, options = {}) {
 
     processedTrack.enabled = rawTrack.enabled
 
-    const syncEnabled = () => {
-      if (processedTrack) processedTrack.enabled = rawTrack.enabled
-    }
-    rawTrack.addEventListener('mute', syncEnabled)
-    rawTrack.addEventListener('unmute', syncEnabled)
-
-    const rawEnded = () => {
-      try { processedTrack?.stop() } catch {}
-    }
+    let cleanup = () => {}
+    const rawEnded = () => cleanup()
     rawTrack.addEventListener('ended', rawEnded)
 
     const setFilterEnabled = (val) => {
+      if (disposed) return
       isEnabled = Boolean(val)
       setSavedDeepFilterEnabled(isEnabled)
       applyGains(isEnabled)
     }
 
     const setLevel = async (newDb) => {
+      if (disposed || newDb === null || newDb === '') return
       const db = Number(newDb)
-      if (isNaN(db) || db === currentAttenuationDb) return
-      currentAttenuationDb = db
-      setSavedAttenuationDb(db)
+      if (!Number.isFinite(db) || db === targetAttenuationDb) return
       if (!audioContext || audioContext.state === 'closed') return
+      const seq = ++levelSeq
+      targetAttenuationDb = db
 
       try {
         const now = audioContext.currentTime
         dryGain.gain.setValueAtTime(1, now)
         wetGain.gain.setValueAtTime(0, now)
 
-        const oldHandle = workletHandle
         const newHandle = await createDeepFilterNetAudioWorklet(audioContext, {
-          speechAttenuationDb: db,
-          pauseAttenuationDb: Math.min(db + 20, 60),
           bypassUntilReady: true,
           readyTimeoutMs: 15000,
           ...options,
+          speechAttenuationDb: db,
+          pauseAttenuationDb: Math.min(db + 20, 60),
         })
+        newHandle?.ready?.catch?.(() => {})
 
-        try { sourceNode?.disconnect(oldHandle.node) } catch {}
-        try { oldHandle?.node?.disconnect() } catch {}
+        // Отбрасываем устаревший ворклет, если за время await вызвали setLevel или cleanup
+        if (disposed || seq !== levelSeq || !audioContext || audioContext.state === 'closed') {
+          try { newHandle?.node?.disconnect() } catch {}
+          try { newHandle?.dispose?.() } catch {}
+          return
+        }
+        if (!newHandle?.node) {
+          try { newHandle?.dispose?.() } catch {}
+          throw new Error('Invalid DeepFilterNet worklet handle')
+        }
+
+        const oldHandle = workletHandle
+        if (oldHandle?.node) {
+          try { sourceNode?.disconnect(oldHandle.node) } catch {}
+          try { oldHandle.node.disconnect() } catch {}
+        }
         try { oldHandle?.dispose?.() } catch {}
 
         workletHandle = newHandle
         sourceNode.connect(workletHandle.node)
         workletHandle.node.connect(wetGain)
 
+        currentAttenuationDb = db
+        setSavedAttenuationDb(db)
         applyGains(isEnabled)
       } catch (err) {
-        console.warn('[DeepFilterNet] Ошибка смены уровня:', err)
-        applyGains(isEnabled)
+        if (!disposed && seq === levelSeq) {
+          targetAttenuationDb = currentAttenuationDb
+          console.warn('[DeepFilterNet] Ошибка смены уровня:', err)
+          applyGains(isEnabled)
+        }
       }
     }
 
-    const cleanup = () => {
+    cleanup = () => {
+      if (disposed) return
+      disposed = true
+      levelSeq += 1
       if (typeof window !== 'undefined') {
         window.removeEventListener('click', resumeContext)
         window.removeEventListener('keydown', resumeContext)
       }
-      rawTrack.removeEventListener('mute', syncEnabled)
-      rawTrack.removeEventListener('unmute', syncEnabled)
       rawTrack.removeEventListener('ended', rawEnded)
       try { sourceNode?.disconnect() } catch {}
       try { dryGain?.disconnect() } catch {}
@@ -235,6 +260,20 @@ export async function createDeepFilterPipeline(rawTrack, options = {}) {
       destNode = null
       audioContext = null
       processedTrack = null
+    }
+
+    if (rawTrack.readyState === 'ended') {
+      cleanup()
+      return {
+        track: rawTrack,
+        rawTrack,
+        cleanup: () => {},
+        setEnabled: () => {},
+        isEnabled: () => false,
+        setLevel: () => {},
+        getLevel: () => DEFAULT_ATTENUATION_DB,
+        isFiltered: false,
+      }
     }
 
     return {
