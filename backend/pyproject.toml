@@ -1,3 +1,7 @@
+[project]
+name = "pettyconf-backend"
+version = "0.2.0"
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 

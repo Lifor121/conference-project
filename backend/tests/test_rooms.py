@@ -1,4 +1,16 @@
+import tomllib
+from pathlib import Path
+
 import pytest
+
+
+def test_app_version_matches_pyproject():
+    from app.main import app
+
+    pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    expected = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["version"]
+    assert app.version
+    assert app.version == expected
 
 
 async def test_health(client):

@@ -27,7 +27,7 @@ services:
     networks: [internal, proxy-net]
 
   coturn:
-    image: coturn/coturn:latest
+    image: coturn/coturn:4.9
     restart: unless-stopped
     network_mode: host
     command:
