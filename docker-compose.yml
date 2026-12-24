@@ -6,6 +6,15 @@ services:
     environment:
       DEBUG: "true"
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      S3_ENDPOINT_URL: ${S3_ENDPOINT_URL:-http://garage:3900}
+      S3_REGION: ${S3_REGION:-garage}
+      S3_BUCKET: ${S3_BUCKET:-pettyconf-chat}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-GK000000000000000000000001}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-0000000000000000000000000000000000000000000000000000000000000001}
+      CHAT_MAX_FILE_SIZE_BYTES: ${CHAT_MAX_FILE_SIZE_BYTES:-26214400}
+      CHAT_MAX_FILES_PER_MESSAGE: ${CHAT_MAX_FILES_PER_MESSAGE:-5}
+      MEDIA_SERVER_URL: http://media:4443
+      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:-}
     ports:
       - "8000:8000"
     volumes:
@@ -13,6 +22,42 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      garage-init:
+        condition: service_completed_successfully
+    networks: [internal]
+
+  garage:
+    image: dxflrs/garage:v1.0.1
+    ports:
+      - "3900:3900"
+      - "3903:3903"
+    volumes:
+      - ./garage/garage.toml:/etc/garage.toml:ro
+      - garage_meta:/var/lib/garage/meta
+      - garage_data:/var/lib/garage/data
+    environment:
+      GARAGE_RPC_SECRET: ${GARAGE_RPC_SECRET:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+      GARAGE_ADMIN_TOKEN: ${GARAGE_ADMIN_TOKEN:-dev_garage_admin_token_change_me}
+    healthcheck:
+      test: ["CMD", "/garage", "-c", "/etc/garage.toml", "status"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [internal]
+
+  garage-init:
+    build: ./backend
+    command: python -m app.scripts.init_garage
+    depends_on:
+      garage:
+        condition: service_started
+    restart: "no"
+    environment:
+      GARAGE_ADMIN_URL: ${GARAGE_ADMIN_URL:-http://garage:3903}
+      GARAGE_ADMIN_TOKEN: ${GARAGE_ADMIN_TOKEN:-dev_garage_admin_token_change_me}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-GK000000000000000000000001}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-0000000000000000000000000000000000000000000000000000000000000001}
+      S3_BUCKET: ${S3_BUCKET:-pettyconf-chat}
     networks: [internal]
 
   db:
@@ -47,6 +92,7 @@ services:
       STUN_URL: ${STUN_URL:-}
       TURN_URL: ${TURN_URL:-}
       TURN_STATIC_AUTH_SECRET: ${TURN_STATIC_AUTH_SECRET:-}
+      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:-}
     ports:
       - "40000-40100:40000-40100/udp"
     volumes:
@@ -84,6 +130,8 @@ services:
 
 volumes:
   pgdata:
+  garage_meta:
+  garage_data:
 
 networks:
   internal:

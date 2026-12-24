@@ -40,4 +40,11 @@ ci-check-media:
 	rm -rf /tmp/ci-media && cp -r media-server /tmp/ci-media
 	cd /tmp/ci-media && rm -rf node_modules && npm ci --ignore-scripts && npm run lint
 
-.PHONY: up down logs migrate migration psql rebuild ci-check-frontend ci-check-media
+# На существующих БД после обновления схемы запустите `make migrate`.
+test-backend:
+	cd backend && .venv/bin/pytest -v -k "not garage_integration"
+
+test-garage:
+	cd backend && .venv/bin/pytest -v tests/test_garage_integration.py
+
+.PHONY: up down stop start logs migrate migration psql rebuild set-announced-ip ci-check-frontend ci-check-media test-backend test-garage

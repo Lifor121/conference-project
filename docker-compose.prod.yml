@@ -5,12 +5,45 @@ services:
     env_file: .env
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      MEDIA_SERVER_URL: http://media:4443
+    depends_on:
+      db:
+        condition: service_started
+      garage-init:
+        condition: service_completed_successfully
+    networks: [internal]
+
+  garage:
+    image: dxflrs/garage:v1.0.1
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - ./garage.toml:/etc/garage.toml:ro
+      - garage_meta:/var/lib/garage/meta
+      - garage_data:/var/lib/garage/data
+    healthcheck:
+      test: ["CMD", "/garage", "-c", "/etc/garage.toml", "status"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [internal]
+
+  garage-init:
+    image: ghcr.io/lifor121/conference-project/backend:latest
+    command: python -m app.scripts.init_garage
+    env_file: .env
+    depends_on:
+      garage:
+        condition: service_started
+    restart: "no"
     networks: [internal]
 
   media:
     image: ghcr.io/lifor121/conference-project/media:latest
     restart: unless-stopped
     env_file: .env
+    environment:
+      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:-}
     ports:
       - "40000-40100:40000-40100/udp"
     networks: [internal]
@@ -52,6 +85,8 @@ services:
 
 volumes:
   pgdata:
+  garage_meta:
+  garage_data:
 
 networks:
   internal:
