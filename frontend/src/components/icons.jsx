@@ -175,3 +175,55 @@ export const CloseIcon = ({ className, size }) => (
     <line x1="6" y1="6" x2="18" y2="18" />
   </Icon>
 )
+
+export const ChatIcon = ({ className, size }) => (
+  <Icon className={className} size={size}>
+    <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+  </Icon>
+)
+
+export const SendIcon = ({ className, size }) => (
+  <Icon className={className} size={size}>
+    <line x1="22" y1="2" x2="11" y2="13" />
+    <polygon points="22 2 15 22 11 13 2 9 22 2" />
+  </Icon>
+)
+
+export const PaperclipIcon = ({ className, size }) => (
+  <Icon className={className} size={size}>
+    <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+  </Icon>
+)
+
+export const FileIcon = ({ className, size }) => (
+  <Icon className={className} size={size}>
+    <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z" />
+    <polyline points="14 2 14 8 20 8" />
+  </Icon>
+)
+
+export const DownloadIcon = ({ className, size }) => (
+  <Icon className={className} size={size}>
+    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+    <polyline points="7 10 12 15 17 10" />
+    <line x1="12" x2="12" y1="15" y2="3" />
+  </Icon>
+)
+
+export const ChevronLeftIcon = ({ className, size }) => (
+  <Icon className={className} size={size}>
+    <polyline points="15 18 9 12 15 6" />
+  </Icon>
+)
+
+export const ChevronRightIcon = ({ className, size }) => (
+  <Icon className={className} size={size}>
+    <polyline points="9 18 15 12 9 6" />
+  </Icon>
+)
+
+export const ChevronDownIcon = ({ className, size }) => (
+  <Icon className={className} size={size}>
+    <polyline points="6 9 12 15 18 9" />
+  </Icon>
+)

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Device } from 'mediasoup-client'
+import { api } from '../api/client.js'
 import { SignalingClient } from '../signaling/SignalingClient.js'
 import {
   createDeepFilterPipeline,
@@ -85,6 +86,25 @@ export function isScreenShareSupported() {
 const isScreenVideo = (p) => p?.source === 'screen' && p?.kind === 'video'
 const isTrackLive = (t) => Boolean(t && t.readyState !== 'ended')
 
+function mergeChatMessages(prev, incoming) {
+  if (!Array.isArray(incoming) || incoming.length === 0) return prev
+  const byId = new Map()
+  for (const msg of prev) {
+    if (msg?.id) byId.set(msg.id, msg)
+  }
+  for (const msg of incoming) {
+    if (msg?.id) byId.set(msg.id, msg)
+  }
+  const merged = [...byId.values()]
+  merged.sort((a, b) => {
+    const seqA = typeof a.seq === 'number' ? a.seq : Number.MAX_SAFE_INTEGER
+    const seqB = typeof b.seq === 'number' ? b.seq : Number.MAX_SAFE_INTEGER
+    if (seqA !== seqB) return seqA - seqB
+    return String(a.id).localeCompare(String(b.id))
+  })
+  return merged
+}
+
 // remotePeers: [{ id, displayName, tracks: { 'webcam:audio' | 'webcam:video' | 'screen:video': MediaStreamTrack }, detached: boolean, screenProducerId: string | null }]
 export function useRoom({ session }) {
   const rawInitialAudio = session.stream?.getAudioTracks()[0] ?? null
@@ -92,12 +112,93 @@ export function useRoom({ session }) {
   const initialAudioTrack = session.audioEnabled && isTrackLive(rawInitialAudio) ? rawInitialAudio : null
   const initialVideoTrack = session.videoEnabled && isTrackLive(rawInitialVideo) ? rawInitialVideo : null
 
+  const [myPeerId] = useState(() => getStablePeerId())
   const [phase, setPhase] = useState('connecting') // connecting | joined | reconnecting | error
   const phaseRef = useRef('connecting')
   const setPhaseSafe = (p) => { phaseRef.current = p; setPhase(p) }
   const [error, setError] = useState(null)
   const [remotePeers, setRemotePeers] = useState([])
   const [watchedScreens, setWatchedScreens] = useState(() => new Set())
+
+  const [chatMessages, setChatMessages] = useState([])
+  const [chatUnreadCount, setChatUnreadCount] = useState(0)
+  const [chatError, setChatError] = useState(null)
+  const [chatSending, setChatSending] = useState(false)
+  const [chatClosed, setChatClosed] = useState(false)
+  const [chatOpen, setChatOpenState] = useState(false)
+  const chatOpenRef = useRef(false)
+  const chatClosedRef = useRef(false)
+  const chatMessageIdsRef = useRef(new Set())
+  const chatSyncTokenRef = useRef(0)
+
+  const setChatOpen = useCallback((open) => {
+    const next = Boolean(open)
+    chatOpenRef.current = next
+    setChatOpenState(next)
+    if (next) setChatUnreadCount(0)
+  }, [])
+
+  const markChatRead = useCallback(() => {
+    setChatUnreadCount(0)
+  }, [])
+
+  const syncChatHistory = useCallback(async (roomId) => {
+    const token = ++chatSyncTokenRef.current
+    try {
+      const messages = await api.getRoomMessages(roomId)
+      if (token !== chatSyncTokenRef.current) return
+      if (Array.isArray(messages)) {
+        for (const msg of messages) {
+          if (msg?.id) chatMessageIdsRef.current.add(msg.id)
+        }
+        setChatMessages((prev) => mergeChatMessages(prev, messages))
+      }
+      setChatError(null)
+    } catch (err) {
+      if (token !== chatSyncTokenRef.current) return
+      setChatError(err?.message || 'Не удалось загрузить историю чата')
+    }
+  }, [])
+
+  const sendChatMessage = useCallback(async ({ text = '', files = [] } = {}) => {
+    if (chatClosedRef.current || phaseRef.current === 'error') {
+      const err = new Error('Встреча уже закрыта')
+      setChatError(err.message)
+      throw err
+    }
+    const trimmedText = typeof text === 'string' ? text.trim() : ''
+    const fileList = Array.isArray(files) ? files : []
+    if (!trimmedText && fileList.length === 0) {
+      const err = new Error('Введите сообщение или выберите файл')
+      setChatError(err.message)
+      throw err
+    }
+    setChatSending(true)
+    setChatError(null)
+    try {
+      const fileIds = []
+      for (const file of fileList) {
+        const uploaded = await api.uploadRoomFile(session.roomId, file, myPeerId)
+        if (uploaded?.id) fileIds.push(uploaded.id)
+      }
+      const created = await api.sendRoomMessage(session.roomId, {
+        peer_id: myPeerId,
+        sender_name: session.displayName,
+        text: trimmedText,
+        file_ids: fileIds,
+      })
+      if (created?.id) {
+        chatMessageIdsRef.current.add(created.id)
+        setChatMessages((prev) => mergeChatMessages(prev, [created]))
+      }
+      return created
+    } catch (err) {
+      setChatError(err?.message || 'Не удалось отправить сообщение')
+      throw err
+    } finally {
+      setChatSending(false)
+    }
+  }, [session.roomId, session.displayName, myPeerId])
 
   const [audioEnabled, setAudioEnabledState] = useState(() => Boolean(initialAudioTrack))
   const [videoEnabled, setVideoEnabledState] = useState(() => Boolean(initialVideoTrack))
@@ -1133,7 +1234,14 @@ export function useRoom({ session }) {
   useEffect(() => {
     let disposed = false
     const refs = r.current
-    const peerId = getStablePeerId()
+    const peerId = myPeerId
+    chatMessageIdsRef.current = new Set()
+    chatSyncTokenRef.current += 1
+    chatClosedRef.current = false
+    setChatMessages([])
+    setChatUnreadCount(0)
+    setChatError(null)
+    setChatClosed(false)
     if (!session.audioEnabled) {
       session.stream?.getAudioTracks().forEach((t) => t.stop())
     }
@@ -1570,7 +1678,67 @@ export function useRoom({ session }) {
           // Signaling жив, но исходящее медиа не доходит до SFU — пересобираем транспорты
           scheduleFullRecovery('сервер не получает наше медиа')
           break
+        case 'chatMessage':
+          if (data?.id) {
+            const isNew = !chatMessageIdsRef.current.has(data.id)
+            chatMessageIdsRef.current.add(data.id)
+            setChatMessages((prev) => mergeChatMessages(prev, [data]))
+            if (isNew && !chatOpenRef.current && data.peer_id !== peerId) {
+              setChatUnreadCount((c) => c + 1)
+            }
+          }
+          break
+        case 'roomClosed':
+          handleRoomClosed()
+          break
       }
+    }
+
+    function handleRoomClosed() {
+      if (disposed) return
+      clearTimeout(joinRetryTimer)
+      chatSyncTokenRef.current += 1
+      chatClosedRef.current = true
+      setChatClosed(true)
+      setChatError(ERROR_TEXT.room_closed)
+      refs.signaling?.close()
+      refs.sendTransport?.close()
+      refs.sendTransport = null
+      closeRecvTransport()
+      for (const { consumer } of refs.consumers.values()) consumer.close()
+      refs.consumers.clear()
+      for (const producer of refs.producers.values()) {
+        producer.track?.stop?.()
+        if (!producer.closed) producer.close()
+      }
+      refs.producers.clear()
+      refs.pendingCloseProducers.clear()
+      pipelineSeqRef.current += 1
+      pipelineRef.current?.cleanup?.()
+      pipelineRef.current = null
+      detachRawAudioListener(refs.rawAudioTrack)
+      if (refs.rawAudioTrack) {
+        refs.rawAudioTrack.stop()
+        refs.rawAudioTrack = null
+      }
+      if (refs.activeTracks.audio) {
+        refs.activeTracks.audio.stop()
+        refs.activeTracks.audio = null
+      }
+      if (refs.activeTracks.video) {
+        refs.activeTracks.video.stop()
+        refs.activeTracks.video = null
+      }
+      for (const track of refs.extraLocalTracks) track.stop()
+      refs.extraLocalTracks.clear()
+      setAudioEnabled(false)
+      setVideoEnabled(false)
+      setScreenEnabledSync(false)
+      setLocalAudioTrack(null)
+      setLocalVideoTrack(null)
+      setLocalScreenTrack(null)
+      setError(ERROR_TEXT.room_closed)
+      setPhaseSafe('error')
     }
 
     // Синхронизируем список участников после реконнекта без сброса живых видеоплиток
@@ -1686,6 +1854,7 @@ export function useRoom({ session }) {
           }
           joinAttempt = 0
           setPhaseSafe('joined')
+          void syncChatHistory(session.roomId)
           return
         }
       }
@@ -1979,6 +2148,7 @@ export function useRoom({ session }) {
       joinAttempt = 0
       refs.resumeAttempts = 0
       setPhaseSafe('joined')
+      void syncChatHistory(session.roomId)
 
       for (const peer of joined.peers) {
         for (const producer of peer.producers ?? []) {
@@ -2015,6 +2185,11 @@ export function useRoom({ session }) {
       } catch (e) {
         if (disposed || seq !== joinSeq || refs.signaling?.terminal) return
         if (e.code && ERROR_TEXT[e.code]) {
+          if (e.code === 'room_closed') {
+            chatClosedRef.current = true
+            setChatClosed(true)
+            setChatError(ERROR_TEXT.room_closed)
+          }
           refs.signaling?.close()
           setPhaseSafe('error')
           setError(ERROR_TEXT[e.code])
@@ -2085,6 +2260,7 @@ export function useRoom({ session }) {
     return () => {
       disposed = true
       clearTimeout(joinRetryTimer)
+      chatSyncTokenRef.current += 1
       window.removeEventListener('pagehide', onPageHide)
       if (navTrackingActive) {
         window.navigation?.removeEventListener?.('navigate', onNavigate)
@@ -2118,7 +2294,7 @@ export function useRoom({ session }) {
       refs.videoChangePromise = null
       refs.replacingTracks = { audio: null, video: null }
     }
-  }, [session, watchProducer, ensureAudioPipeline, setRawAudioTrack, detachRawAudioListener, cleanupAudioState, cleanupVideoState])
+  }, [session, myPeerId, syncChatHistory, watchProducer, ensureAudioPipeline, setRawAudioTrack, detachRawAudioListener, cleanupAudioState, cleanupVideoState])
 
   const detachMediaForPreJoin = useCallback(() => {
     const refs = r.current
@@ -2153,5 +2329,15 @@ export function useRoom({ session }) {
     selectedDevices, changeAudioDevice, changeVideoDevice,
     toggleAudio, toggleVideo, toggleScreenShare,
     detachMediaForPreJoin,
+    myPeerId,
+    chatMessages,
+    chatUnreadCount,
+    chatError,
+    chatSending,
+    chatClosed,
+    chatOpen,
+    setChatOpen,
+    markChatRead,
+    sendChatMessage,
   }
 }

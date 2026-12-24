@@ -9,8 +9,10 @@ import {
 } from '../audio/audioSink.js'
 import { useTheme } from '../theme.js'
 import CatLogo from './CatLogo.jsx'
+import ChatPanel from './ChatPanel.jsx'
 import SettingsModal from './SettingsModal.jsx'
 import {
+  ChatIcon,
   LeaveIcon,
   MicIcon,
   MicOffIcon,
@@ -547,6 +549,15 @@ export default function RoomView({ session, onLeave }) {
     toggleVideo,
     toggleScreenShare,
     detachMediaForPreJoin,
+    chatMessages = [],
+    chatUnreadCount = 0,
+    chatError = null,
+    chatSending = false,
+    chatClosed = false,
+    myPeerId = '',
+    sendChatMessage = async () => {},
+    setChatOpen: syncRoomChatOpen = () => {},
+    markChatRead = () => {},
   } = useRoom({ session })
 
   const handleLeave = useCallback(() => {
@@ -555,6 +566,21 @@ export default function RoomView({ session, onLeave }) {
 
   const { theme, setTheme } = useTheme()
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [chatOpen, setChatOpenLocal] = useState(false)
+
+  const handleToggleChat = useCallback(() => {
+    setChatOpenLocal((prev) => {
+      const next = !prev
+      syncRoomChatOpen(next)
+      if (next) markChatRead()
+      return next
+    })
+  }, [syncRoomChatOpen, markChatRead])
+
+  const handleCloseChat = useCallback(() => {
+    setChatOpenLocal(false)
+    syncRoomChatOpen(false)
+  }, [syncRoomChatOpen])
 
   const joined = phase === 'joined'
   const [copied, setCopied] = useState(false)
@@ -806,30 +832,128 @@ export default function RoomView({ session, onLeave }) {
         </div>
       </header>
 
-      <section className="room-video-stage">
-        {activeFocusedId ? (
-          <div className="spotlight-layout">
-            <div className="spotlight-filmstrip">
-              {tileIds
-                .filter((id) => id !== activeFocusedId)
-                .map((id) => renderTile(id, { isThumbnail: true, isFocused: false }))}
+      <div className="room-main-area">
+        <div className="room-stage-column">
+          <section className="room-video-stage">
+            {activeFocusedId ? (
+              <div className="spotlight-layout">
+                <div className="spotlight-filmstrip">
+                  {tileIds
+                    .filter((id) => id !== activeFocusedId)
+                    .map((id) => renderTile(id, { isThumbnail: true, isFocused: false }))}
+                </div>
+                <SpotlightStage aspectRatio={focusedAspectRatio}>
+                  {(fittedStyle) =>
+                    renderTile(activeFocusedId, {
+                      isThumbnail: false,
+                      isFocused: true,
+                      fittedStyle,
+                    })
+                  }
+                </SpotlightStage>
+              </div>
+            ) : (
+              <div className="video-grid" data-count={totalTiles}>
+                {tileIds.map((id) => renderTile(id, { isThumbnail: false, isFocused: false }))}
+              </div>
+            )}
+          </section>
+
+          {autoplayBlocked && (
+            <button
+              type="button"
+              className="autoplay-unmute-banner"
+              onClick={unlockAutoplayAudio}
+            >
+              <VolumeOffIcon size={16} />
+              <span>Браузер заблокировал звук — нажмите, чтобы включить</span>
+            </button>
+          )}
+
+          <footer className="room-bottom-dock">
+            <div className="dock-container">
+              <button
+                type="button"
+                className="dock-btn secondary"
+                onClick={() => setSettingsOpen(true)}
+                title="Настройки"
+                aria-label="Настройки"
+              >
+                <SettingsIcon size={22} />
+              </button>
+
+              <button
+                type="button"
+                className={`dock-btn ${audioEnabled ? 'active' : 'danger-state'}`}
+                onClick={toggleAudio}
+                disabled={phase === 'connecting' || (phase === 'reconnecting' && !audioEnabled)}
+                title={audioEnabled ? 'Выключить микрофон' : 'Включить микрофон'}
+              >
+                {audioEnabled ? <MicIcon size={22} /> : <MicOffIcon size={22} />}
+              </button>
+
+              <button
+                type="button"
+                className={`dock-btn ${videoEnabled ? 'active' : 'danger-state'}`}
+                onClick={toggleVideo}
+                disabled={phase === 'connecting' || (phase === 'reconnecting' && !videoEnabled)}
+                title={videoEnabled ? 'Выключить камеру' : 'Включить камеру'}
+              >
+                {videoEnabled ? <VideoIcon size={22} /> : <VideoOffIcon size={22} />}
+              </button>
+
+              {supportsScreenShare && (
+                <button
+                  type="button"
+                  className={`dock-btn ${screenEnabled ? 'screen-active' : 'secondary'}`}
+                  onClick={toggleScreenShare}
+                  disabled={phase === 'connecting' || (phase === 'reconnecting' && !screenEnabled)}
+                  title={screenEnabled ? 'Остановить демонстрацию' : 'Демонстрация экрана'}
+                >
+                  {screenEnabled ? <ScreenShareOffIcon size={22} /> : <ScreenShareIcon size={22} />}
+                </button>
+              )}
+
+              <button
+                type="button"
+                className="dock-btn leave-action"
+                onClick={handleLeave}
+                title="Покинуть встречу"
+              >
+                <LeaveIcon size={22} />
+              </button>
+
+              <button
+                type="button"
+                className={`dock-btn chat-toggle-btn ${chatOpen ? 'screen-active' : 'secondary'}`}
+                onClick={handleToggleChat}
+                title={chatOpen ? 'Закрыть чат' : 'Открыть чат'}
+                aria-label={chatOpen ? 'Закрыть чат' : 'Открыть чат'}
+                aria-expanded={chatOpen}
+              >
+                <ChatIcon size={22} />
+                {chatUnreadCount > 0 && !chatOpen && (
+                  <span className="dock-badge" aria-label={`Непрочитанных сообщений: ${chatUnreadCount}`}>
+                    {chatUnreadCount > 99 ? '99+' : chatUnreadCount}
+                  </span>
+                )}
+              </button>
             </div>
-            <SpotlightStage aspectRatio={focusedAspectRatio}>
-              {(fittedStyle) =>
-                renderTile(activeFocusedId, {
-                  isThumbnail: false,
-                  isFocused: true,
-                  fittedStyle,
-                })
-              }
-            </SpotlightStage>
-          </div>
-        ) : (
-          <div className="video-grid" data-count={totalTiles}>
-            {tileIds.map((id) => renderTile(id, { isThumbnail: false, isFocused: false }))}
-          </div>
+          </footer>
+        </div>
+
+        {chatOpen && (
+          <ChatPanel
+            messages={chatMessages}
+            myPeerId={myPeerId}
+            sending={chatSending}
+            error={chatError}
+            disabled={phase === 'connecting' || phase === 'error' || chatClosed}
+            onSendMessage={sendChatMessage}
+            onClose={handleCloseChat}
+          />
         )}
-      </section>
+      </div>
 
       {phase === 'connecting' && (
         <div className="room-modal-backdrop">
@@ -857,72 +981,6 @@ export default function RoomView({ session, onLeave }) {
           muted={isMuted(p.id)}
         />
       ))}
-
-      {autoplayBlocked && (
-        <button
-          type="button"
-          className="autoplay-unmute-banner"
-          onClick={unlockAutoplayAudio}
-        >
-          <VolumeOffIcon size={16} />
-          <span>Браузер заблокировал звук — нажмите, чтобы включить</span>
-        </button>
-      )}
-
-      <footer className="room-bottom-dock">
-        <div className="dock-container">
-          <button
-            type="button"
-            className="dock-btn secondary"
-            onClick={() => setSettingsOpen(true)}
-            title="Настройки"
-            aria-label="Настройки"
-          >
-            <SettingsIcon size={22} />
-          </button>
-
-          <button
-            type="button"
-            className={`dock-btn ${audioEnabled ? 'active' : 'danger-state'}`}
-            onClick={toggleAudio}
-            disabled={phase === 'connecting' || (phase === 'reconnecting' && !audioEnabled)}
-            title={audioEnabled ? 'Выключить микрофон' : 'Включить микрофон'}
-          >
-            {audioEnabled ? <MicIcon size={22} /> : <MicOffIcon size={22} />}
-          </button>
-
-          <button
-            type="button"
-            className={`dock-btn ${videoEnabled ? 'active' : 'danger-state'}`}
-            onClick={toggleVideo}
-            disabled={phase === 'connecting' || (phase === 'reconnecting' && !videoEnabled)}
-            title={videoEnabled ? 'Выключить камеру' : 'Включить камеру'}
-          >
-            {videoEnabled ? <VideoIcon size={22} /> : <VideoOffIcon size={22} />}
-          </button>
-
-          {supportsScreenShare && (
-            <button
-              type="button"
-              className={`dock-btn ${screenEnabled ? 'screen-active' : 'secondary'}`}
-              onClick={toggleScreenShare}
-              disabled={phase === 'connecting' || (phase === 'reconnecting' && !screenEnabled)}
-              title={screenEnabled ? 'Остановить демонстрацию' : 'Демонстрация экрана'}
-            >
-              {screenEnabled ? <ScreenShareOffIcon size={22} /> : <ScreenShareIcon size={22} />}
-            </button>
-          )}
-
-          <button
-            type="button"
-            className="dock-btn leave-action"
-            onClick={handleLeave}
-            title="Покинуть встречу"
-          >
-            <LeaveIcon size={22} />
-          </button>
-        </div>
-      </footer>
 
       {contextMenu && (
         <TileContextMenu
