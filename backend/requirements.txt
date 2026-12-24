@@ -4,3 +4,4 @@ pydantic-settings~=2.6
 SQLAlchemy[asyncio]~=2.0
 asyncpg~=0.30
 alembic~=1.14
+httpx~=0.28
