@@ -16,6 +16,7 @@ module.exports = {
   httpPort: parseInt(process.env.HTTP_PORT || '4443', 10),
   listenIp: process.env.LISTEN_IP || '0.0.0.0',
   backendUrl: process.env.BACKEND_URL || 'http://backend:8000',
+  internalApiSecret: process.env.INTERNAL_API_SECRET || '',
 
   ice: {
     stunUrl: process.env.STUN_URL || '',

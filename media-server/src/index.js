@@ -1,9 +1,10 @@
+const crypto = require('node:crypto');
 const express = require('express');
 const http = require('node:http');
 const { WebSocketServer } = require('ws');
 const config = require('./config');
 const { workerPool } = require('./workers');
-const { roomStats, checkAllRoomsMediaHealth } = require('./rooms');
+const { getRoom, roomStats, checkAllRoomsMediaHealth } = require('./rooms');
 const { Peer } = require('./Peer');
 const { handlers } = require('./handlers');
 
@@ -23,6 +24,73 @@ app.get('/stats', (req, res) => {
   }
   res.json({ workers: workerPool.size, rooms: roomStats() });
 });
+
+function isPlainObject(value) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function verifyInternalToken(req, res, next) {
+  const secret = config.internalApiSecret;
+  if (!secret) {
+    next();
+    return;
+  }
+  const provided = req.get('x-internal-token');
+  if (typeof provided !== 'string') {
+    res.status(403).json({ error: 'Forbidden' });
+    return;
+  }
+  const a = Buffer.from(provided);
+  const b = Buffer.from(secret);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    res.status(403).json({ error: 'Forbidden' });
+    return;
+  }
+  next();
+}
+
+const internalRouter = express.Router();
+internalRouter.use(verifyInternalToken);
+internalRouter.use(express.json({ limit: '64kb' }));
+
+internalRouter.post('/rooms/:roomId/chat', (req, res) => {
+  const body = req.body;
+  if (!isPlainObject(body) || typeof body.id !== 'string' || body.id.length === 0) {
+    res.status(400).json({ error: 'Invalid chat message payload' });
+    return;
+  }
+  const room = getRoom(req.params.roomId);
+  const delivered = room ? room.broadcast('chatMessage', body) : 0;
+  res.status(200).json({ delivered });
+});
+
+internalRouter.post('/rooms/:roomId/close', async (req, res, next) => {
+  try {
+    const { roomId } = req.params;
+    const room = getRoom(roomId);
+    if (!room) {
+      res.status(200).json({ closed: false });
+      return;
+    }
+    room.broadcast('roomClosed', { roomId });
+    await room.close({ notifyBackend: false });
+    res.status(200).json({ closed: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+internalRouter.use((err, _req, res, next) => {
+  if (err) {
+    res.status(err.status || 400).json({ error: err.message || 'Bad request' });
+    return;
+  }
+  next();
+});
+
+app.use('/internal', internalRouter);
 
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 1024 * 1024 });

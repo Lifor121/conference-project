@@ -9,6 +9,7 @@ class Room {
     this.router = null;
     this.peers = new Map(); // peerId -> Peer
     this.closed = false;
+    this._initialized = false;
     this._closeTimer = null;
     this._routerPromise = null;
     this.onClosed = null;
@@ -26,6 +27,7 @@ class Room {
             throw new Error('Room closed');
           }
           this.router = router;
+          this._initialized = true;
           console.log(`[room ${this.id}] router создан (worker pid=${this.worker.pid})`);
           return router;
         })
@@ -215,8 +217,21 @@ class Room {
     }, config.app.roomCloseDelayMs);
   }
 
-  close() {
+  broadcast(notification, data) {
+    if (this.closed) return 0;
+    let delivered = 0;
+    for (const peer of this.peers.values()) {
+      if (!peer.joined || peer.closed) continue;
+      if (peer.socket?.readyState !== peer.socket?.OPEN) continue;
+      peer.send(notification, data);
+      delivered += 1;
+    }
+    return delivered;
+  }
+
+  close(options = {}) {
     if (this.closed) return;
+    const { notifyBackend = true } = options || {};
     this.closed = true;
     clearTimeout(this._closeTimer);
     this._closeTimer = null;
@@ -224,7 +239,7 @@ class Room {
     this.peers.clear();
     if (this.router) this.router.close();
     console.log(`[room ${this.id}] закрыта`);
-    this.onClosed?.();
+    this.onClosed?.({ notifyBackend: Boolean(this._initialized && notifyBackend) });
   }
 }
 

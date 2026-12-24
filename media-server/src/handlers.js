@@ -1,7 +1,7 @@
 const crypto = require('node:crypto');
 
 const config = require('./config');
-const { getOrCreateRoom, getRoom } = require('./rooms');
+const { getOrCreateRoom, getRoom, waitForRoomClose } = require('./rooms');
 const { validateRoomForJoin } = require('./backend');
 const { workerPool } = require('./workers');
 
@@ -73,6 +73,8 @@ async function join(peer, roomId, data) {
       transports: transportsInfo(peer),
     };
   }
+
+  await waitForRoomClose(roomId);
 
   // живая сессия в памяти переживает временный сбой backend при переподключении
   const existingRoom = getRoom(roomId);

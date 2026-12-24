@@ -29,4 +29,38 @@ async function validateRoomForJoin(roomId) {
   return room;
 }
 
-module.exports = { validateRoomForJoin };
+const CLOSE_RETRY_BACKOFF_MS = [200, 500];
+
+async function closeRoomInBackend(roomId) {
+  const url = `${config.backendUrl}/api/rooms/${encodeURIComponent(roomId)}`;
+  let lastError = null;
+
+  for (let attempt = 0; attempt <= CLOSE_RETRY_BACKOFF_MS.length; attempt += 1) {
+    try {
+      const res = await fetch(url, {
+        method: 'DELETE',
+        signal: AbortSignal.timeout(3000),
+      });
+      if (res.ok || res.status === 404 || res.status === 410) {
+        return;
+      }
+      if (res.status < 500) {
+        console.warn(`[backend] DELETE room ${roomId} returned HTTP ${res.status}`);
+        return;
+      }
+      lastError = new Error(`Backend error: HTTP ${res.status}`);
+    } catch (err) {
+      lastError = err;
+    }
+
+    if (attempt < CLOSE_RETRY_BACKOFF_MS.length) {
+      await new Promise((resolve) => setTimeout(resolve, CLOSE_RETRY_BACKOFF_MS[attempt]));
+    }
+  }
+
+  console.error(
+    `[backend] failed to close room ${roomId} after ${CLOSE_RETRY_BACKOFF_MS.length + 1} attempts: ${lastError?.message || 'unknown error'}`,
+  );
+}
+
+module.exports = { validateRoomForJoin, closeRoomInBackend };

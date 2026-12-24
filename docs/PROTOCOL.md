@@ -115,6 +115,8 @@ id генерирует клиентом (инкремент), сервер ко
 | producerResumed | { peerId, producerId } — источник снова активен |
 | ping           | {} — метка живого соединения (см. «Переподключение»), клиенту наверх не отдаётся |
 | mediaStalled   | { producers: [{ producerId, kind, source }] } — сервер не получает ваше медиа |
+| chatMessage    | { id, room_id, seq, peer_id, sender_name, text, attachments, created_at } — новое сообщение чата комнаты |
+| roomClosed     | { roomId } — комната закрыта, клиент завершает сессию и останавливает медиа |
 
 ## Переподключение
 
