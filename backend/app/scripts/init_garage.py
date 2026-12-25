@@ -123,12 +123,15 @@ async def ensure_garage_initialized(
             apply_resp.raise_for_status()
             logger.info("Applied Garage cluster layout version %s", next_version)
 
-        # 2. Импорт S3 ключа доступа (идемпотентно)
+        # 2. Импорт S3 ключа доступа (идемпотентно; Garage v1.0.1 возвращает 400 при отсутствии ключа)
         key_resp = await client.get(
             f"{resolved_admin_url}/v1/key?id={quote(resolved_key_id, safe='')}",
             headers=headers,
         )
-        if key_resp.status_code == 404:
+        key_missing = key_resp.status_code == 404 or (
+            key_resp.status_code == 400 and "Access key not found" in key_resp.text
+        )
+        if key_missing:
             import_resp = await client.post(
                 f"{resolved_admin_url}/v1/key/import",
                 headers=headers,
