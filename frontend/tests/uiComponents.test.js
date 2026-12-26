@@ -209,6 +209,7 @@ mock.module('../src/audio/audioSink.js', {
 const { default: RoomView } = await import('../src/components/RoomView.jsx')
 const { default: SettingsModal } = await import('../src/components/SettingsModal.jsx')
 const { default: PreJoinScreen } = await import('../src/components/PreJoinScreen.jsx')
+const { useLightboxZoom } = await import('../src/hooks/useLightboxZoom.js')
 
 function setupGlobals({ throwStorage = false } = {}) {
   const storage = new Map()
@@ -933,9 +934,10 @@ describe('UI components (M7 #1–#4)', () => {
     m.unmount()
   })
 
-  it('RoomView opens tile fullscreen lightbox, auto-watches screen share, and closes on Escape and button', async () => {
+  it('RoomView opens tile fullscreen lightbox only from context menu, zooms video, auto-watches screen share, and closes on Escape and button', async () => {
     const watched = []
     roomMockState.watchScreen = (id) => { watched.push(id) }
+    roomMockState.localVideoTrack = { id: 'lv-1', kind: 'video', readyState: 'live' }
     roomMockState.remotePeers = [{
       id: 'p2',
       displayName: 'Bob',
@@ -950,24 +952,48 @@ describe('UI components (M7 #1–#4)', () => {
     }))
     await m.flush()
 
-    const fsBtns = findAll(m.tree, (n) => n.type === 'button' && String(n.props?.className || '').includes('tile-fullscreen-btn'))
-    assert.ok(fsBtns.length >= 3)
+    // На плитках нет оверлейных кнопок fullscreen и «Прекратить просмотр»
+    assert.equal(findAll(m.tree, (n) => String(n.props?.className || '').includes('tile-fullscreen-btn')).length, 0)
+    assert.equal(findAll(m.tree, (n) => String(n.props?.className || '').includes('stream-stop-watch-btn')).length, 0)
 
-    // Открытие fullscreen на локальной плитке
-    fsBtns[0].props.onClick({ stopPropagation() {} })
+    // Открытие fullscreen на локальной плитке через ПКМ -> «На весь экран»
+    const localTile = findAll(m.tree, (n) => String(n.props?.className || '').includes('is-local'))[0]
+    localTile.props.onContextMenu({ preventDefault() {}, stopPropagation() {}, clientX: 40, clientY: 40 })
     await m.flush()
+    const menuFsBtn = findAll(m.tree, (n) => n.type === 'button' && textOf(n).includes('На весь экран'))[0]
+    assert.ok(menuFsBtn)
+    menuFsBtn.props.onClick()
+    await m.flush()
+
     let dialog = findAll(m.tree, (n) => n.props?.role === 'dialog' && String(n.props?.className || '').includes('tile-lightbox'))[0]
     assert.ok(dialog)
     assert.ok(textOf(dialog).includes('Алиса (Вы)'))
+
+    // Проверка зума: + -> 150%, - -> 100%
+    const zoomInBtn = findAll(dialog, (n) => n.type === 'button' && n.props?.['aria-label'] === 'Увеличить')[0]
+    const zoomOutBtn = findAll(dialog, (n) => n.type === 'button' && n.props?.['aria-label'] === 'Уменьшить')[0]
+    assert.ok(zoomInBtn && zoomOutBtn)
+    zoomInBtn.props.onClick()
+    await m.flush()
+    dialog = findAll(m.tree, (n) => n.props?.role === 'dialog' && String(n.props?.className || '').includes('tile-lightbox'))[0]
+    assert.ok(textOf(dialog).includes('150%'))
+    const zoomOutAfter = findAll(dialog, (n) => n.type === 'button' && n.props?.['aria-label'] === 'Уменьшить')[0]
+    zoomOutAfter.props.onClick()
+    await m.flush()
+    dialog = findAll(m.tree, (n) => n.props?.role === 'dialog' && String(n.props?.className || '').includes('tile-lightbox'))[0]
+    assert.ok(textOf(dialog).includes('100%'))
 
     // Закрытие по Escape
     globalThis.window.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape', preventDefault() {} }))
     await m.flush()
     assert.equal(findAll(m.tree, (n) => String(n.props?.className || '').includes('tile-lightbox')).length, 0)
 
-    // Открытие fullscreen на неподключённой трансляции вызывает watchScreen
-    const fsBtnsAfter = findAll(m.tree, (n) => n.type === 'button' && String(n.props?.className || '').includes('tile-fullscreen-btn'))
-    fsBtnsAfter[2].props.onClick({ stopPropagation() {} })
+    // Открытие fullscreen на неподключённой трансляции через ПКМ вызывает watchScreen
+    const screenTile = findAll(m.tree, (n) => String(n.props?.className || '').includes('stream-placeholder'))[0]
+    screenTile.props.onContextMenu({ preventDefault() {}, stopPropagation() {}, clientX: 40, clientY: 40 })
+    await m.flush()
+    const menuFsScreen = findAll(m.tree, (n) => n.type === 'button' && textOf(n).includes('На весь экран'))[0]
+    menuFsScreen.props.onClick()
     await m.flush()
     assert.deepEqual(watched, ['p2'])
     dialog = findAll(m.tree, (n) => n.props?.role === 'dialog' && String(n.props?.className || '').includes('tile-lightbox'))[0]
@@ -1010,12 +1036,15 @@ describe('UI components (M7 #1–#4)', () => {
     await m.flush()
     assert.equal(pushCount, 1)
 
-    // Открываем чат, настройки и полноэкранный просмотр плитки
+    // Открываем чат, настройки и полноэкранный просмотр плитки через ПКМ-меню
     const dockBtns = findAll(m.tree, (n) => n.type === 'button' && String(n.props?.className || '').includes('dock-btn'))
     dockBtns[0].props.onClick() // settings
     dockBtns[5].props.onClick() // chat
-    const fsBtn = findAll(m.tree, (n) => n.type === 'button' && String(n.props?.className || '').includes('tile-fullscreen-btn'))[0]
-    fsBtn.props.onClick({ stopPropagation() {} })
+    const localTile = findAll(m.tree, (n) => String(n.props?.className || '').includes('is-local'))[0]
+    localTile.props.onContextMenu({ preventDefault() {}, stopPropagation() {}, clientX: 40, clientY: 40 })
+    await m.flush()
+    const menuFsBtn = findAll(m.tree, (n) => n.type === 'button' && textOf(n).includes('На весь экран'))[0]
+    menuFsBtn.props.onClick()
     await m.flush()
 
     const fireBack = async () => {
@@ -1050,5 +1079,46 @@ describe('UI components (M7 #1–#4)', () => {
 
     m.unmount()
     assert.equal(backCount, 0)
+  })
+
+  it('useLightboxZoom attaches non-passive wheel listener and handles trackpad ctrl+wheel pinch', async () => {
+    const rootEl = new EventTarget()
+    const wheelOptions = []
+    const origAdd = rootEl.addEventListener.bind(rootEl)
+    rootEl.addEventListener = (type, fn, opts) => {
+      if (type === 'wheel') wheelOptions.push(opts)
+      return origAdd(type, fn, opts)
+    }
+    const stageEl = new EventTarget()
+    stageEl.getBoundingClientRect = () => ({ width: 800, height: 600 })
+
+    const rootRef = { current: rootEl }
+    const stageRef = { current: stageEl }
+    let latest = null
+    const m = harness.mount(() => {
+      latest = useLightboxZoom({
+        enabled: true,
+        resetKey: 'item-1',
+        rootRef,
+        stageRef,
+      })
+      return null
+    })
+    await m.flush()
+
+    assert.deepEqual(wheelOptions, [{ passive: false }])
+    assert.equal(latest.zoom, 1)
+
+    const pinchEvt = new Event('wheel', { cancelable: true })
+    pinchEvt.ctrlKey = true
+    pinchEvt.deltaY = -20
+    pinchEvt.deltaMode = 0
+    rootEl.dispatchEvent(pinchEvt)
+    await m.flush()
+
+    assert.equal(pinchEvt.defaultPrevented, true)
+    assert.ok(latest.zoom > 1)
+
+    m.unmount()
   })
 })

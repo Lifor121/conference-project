@@ -10,6 +10,11 @@ import {
 import { useTheme } from '../theme.js'
 import { useBackNavigation } from '../hooks/useBackNavigation.js'
 import {
+  LIGHTBOX_MAX_ZOOM,
+  LIGHTBOX_MIN_ZOOM,
+  useLightboxZoom,
+} from '../hooks/useLightboxZoom.js'
+import {
   getSavedChatOpen,
   setSavedCameraEnabled,
   setSavedChatOpen,
@@ -22,6 +27,8 @@ import {
   AlertCircleIcon,
   ChatIcon,
   CloseIcon,
+  CollapseIcon,
+  ExpandIcon,
   LeaveIcon,
   MicIcon,
   MicOffIcon,
@@ -36,8 +43,9 @@ import {
   VolumeIcon,
   VolumeOffIcon,
   MaximizeIcon,
-  MinimizeIcon,
   SettingsIcon,
+  ZoomInIcon,
+  ZoomOutIcon,
 } from './icons.jsx'
 
 function SpotlightStage({ children, aspectRatio }) {
@@ -104,7 +112,6 @@ function VideoTile({
   isThumbnail,
   onClick,
   onContextMenu,
-  onFullscreen,
   fittedStyle,
   onAspectRatioChange,
   children,
@@ -183,25 +190,7 @@ function VideoTile({
         </div>
       )}
 
-      {(children || (onFullscreen && !isThumbnail)) && (
-        <div className="tile-top-actions">
-          {children}
-          {onFullscreen && !isThumbnail && (
-            <button
-              type="button"
-              className="tile-fullscreen-btn"
-              onClick={(e) => {
-                e.stopPropagation()
-                onFullscreen()
-              }}
-              title="Открыть на весь экран"
-              aria-label="Открыть на весь экран"
-            >
-              <MaximizeIcon size={15} />
-            </button>
-          )}
-        </div>
-      )}
+      {children}
 
       <div className="tile-info-badge">
         {muted && <MicOffIcon size={14} className="badge-muted-icon" />}
@@ -253,8 +242,29 @@ function TileLightbox({
   isScreen,
   onClose,
 }) {
+  const rootRef = useRef(null)
   const videoRef = useRef(null)
+  const stageRef = useRef(null)
+
   const stream = useMemo(() => (track ? new MediaStream([track]) : null), [track])
+  const {
+    zoom,
+    pan,
+    dragging,
+    zoomIn,
+    zoomOut,
+    resetZoom,
+    handleDoubleClick,
+    handlePointerDown,
+    handlePointerMove,
+    handlePointerUp,
+    consumeDragged,
+  } = useLightboxZoom({
+    enabled: Boolean(stream),
+    resetKey: track,
+    rootRef,
+    stageRef,
+  })
 
   useEffect(() => {
     if (videoRef.current) videoRef.current.srcObject = stream
@@ -272,8 +282,16 @@ function TileLightbox({
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [onClose])
 
+  function handleStageClick() {
+    if (consumeDragged()) return
+    if (zoom <= 1) {
+      onClose()
+    }
+  }
+
   return (
     <div
+      ref={rootRef}
       className="tile-lightbox"
       role="dialog"
       aria-modal="true"
@@ -286,6 +304,41 @@ function TileLightbox({
         </div>
 
         <div className="tile-lightbox-actions">
+          {stream && (
+            <div className="tile-lightbox-zoom">
+              <button
+                type="button"
+                className="chat-lightbox-btn"
+                onClick={zoomOut}
+                disabled={zoom <= LIGHTBOX_MIN_ZOOM}
+                title="Уменьшить"
+                aria-label="Уменьшить"
+              >
+                <ZoomOutIcon size={16} />
+              </button>
+              <button
+                type="button"
+                className="tile-lightbox-zoom-label"
+                onClick={resetZoom}
+                disabled={zoom === 1}
+                title="Сбросить масштаб"
+                aria-label={`Масштаб ${Math.round(zoom * 100)}%, сбросить`}
+              >
+                {Math.round(zoom * 100)}%
+              </button>
+              <button
+                type="button"
+                className="chat-lightbox-btn"
+                onClick={zoomIn}
+                disabled={zoom >= LIGHTBOX_MAX_ZOOM}
+                title="Увеличить"
+                aria-label="Увеличить"
+              >
+                <ZoomInIcon size={16} />
+              </button>
+            </div>
+          )}
+
           <button
             type="button"
             className="chat-lightbox-btn"
@@ -298,16 +351,29 @@ function TileLightbox({
         </div>
       </header>
 
-      <div className="tile-lightbox-stage" onClick={onClose}>
+      <div
+        ref={stageRef}
+        className={`tile-lightbox-stage${zoom > 1 ? ' is-zoomed' : ''}${dragging ? ' is-dragging' : ''}`}
+        onClick={handleStageClick}
+        onDoubleClick={handleDoubleClick}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
+      >
         {stream ? (
-          <video
-            ref={videoRef}
-            autoPlay
-            playsInline
-            muted
-            className={`tile-lightbox-video${isScreen ? ' is-screen' : ''}`}
-            onClick={(e) => e.stopPropagation()}
-          />
+          <div
+            className="tile-lightbox-viewport"
+            style={{ transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})` }}
+          >
+            <video
+              ref={videoRef}
+              autoPlay
+              playsInline
+              muted
+              className={`tile-lightbox-video${isScreen ? ' is-screen' : ''}`}
+            />
+          </div>
         ) : (
           <div
             className="tile-lightbox-avatar"
@@ -326,7 +392,6 @@ function RemotePeerTile({
   isThumbnail,
   isFocused,
   onFocus,
-  onFullscreen,
   onContextMenu,
   userMuted,
   fittedStyle,
@@ -348,7 +413,6 @@ function RemotePeerTile({
       isThumbnail={isThumbnail}
       isFocused={isFocused}
       onClick={onFocus}
-      onFullscreen={onFullscreen}
       onContextMenu={onContextMenu}
       fittedStyle={fittedStyle}
       onAspectRatioChange={onAspectRatioChange}
@@ -361,7 +425,6 @@ function RemoteScreenTile({
   isThumbnail,
   isFocused,
   onFocus,
-  onFullscreen,
   isWatching,
   onWatch,
   onContextMenu,
@@ -385,22 +448,6 @@ function RemoteScreenTile({
         title="Нажмите, чтобы развернуть"
         style={isFocused ? fittedStyle : undefined}
       >
-        {onFullscreen && !isThumbnail && (
-          <div className="tile-top-actions">
-            <button
-              type="button"
-              className="tile-fullscreen-btn"
-              onClick={(e) => {
-                e.stopPropagation()
-                onFullscreen()
-              }}
-              title="Открыть на весь экран"
-              aria-label="Открыть на весь экран"
-            >
-              <MaximizeIcon size={15} />
-            </button>
-          </div>
-        )}
         <div className="stream-placeholder-content">
           <div className="stream-placeholder-icon-wrap">
             <ScreenShareIcon size={isThumbnail ? 18 : 26} />
@@ -446,7 +493,6 @@ function RemoteScreenTile({
       isThumbnail={isThumbnail}
       isFocused={isFocused}
       onClick={onFocus}
-      onFullscreen={onFullscreen}
       onContextMenu={onContextMenu}
       fittedStyle={fittedStyle}
       onAspectRatioChange={onAspectRatioChange}
@@ -628,7 +674,7 @@ function TileContextMenu({
             onClose()
           }}
         >
-          {isFocused ? <MinimizeIcon size={16} /> : <MaximizeIcon size={16} />}
+          {isFocused ? <CollapseIcon size={16} /> : <ExpandIcon size={16} />}
           <span>{isFocused ? 'Свернуть' : 'Развернуть'}</span>
         </button>
         {onOpenFullscreen && (
@@ -909,7 +955,6 @@ export default function RoomView({ session, onLeave }) {
     const handleToggle = () => {
       setFocusedTileId((prev) => (prev === id ? null : id))
     }
-    const handleFullscreen = () => openTileFullscreen(id)
 
     if (id === 'me') {
       return (
@@ -926,7 +971,6 @@ export default function RoomView({ session, onLeave }) {
           fittedStyle={fittedStyle}
           onAspectRatioChange={isFocused ? setFocusedAspectRatio : undefined}
           onClick={handleToggle}
-          onFullscreen={handleFullscreen}
           onContextMenu={(e) =>
             handleContextMenu(e, {
               id: 'me',
@@ -953,7 +997,6 @@ export default function RoomView({ session, onLeave }) {
           fittedStyle={fittedStyle}
           onAspectRatioChange={isFocused ? setFocusedAspectRatio : undefined}
           onClick={handleToggle}
-          onFullscreen={handleFullscreen}
           onContextMenu={(e) =>
             handleContextMenu(e, {
               id: 'screen-local',
@@ -981,7 +1024,6 @@ export default function RoomView({ session, onLeave }) {
           onAspectRatioChange={isFocused ? setFocusedAspectRatio : undefined}
           onWatch={() => watchScreen(peerId)}
           onFocus={handleToggle}
-          onFullscreen={handleFullscreen}
           onContextMenu={(e) =>
             handleContextMenu(e, {
               id,
@@ -1006,7 +1048,6 @@ export default function RoomView({ session, onLeave }) {
         fittedStyle={fittedStyle}
         onAspectRatioChange={isFocused ? setFocusedAspectRatio : undefined}
         onFocus={handleToggle}
-        onFullscreen={handleFullscreen}
         onContextMenu={(e) =>
           handleContextMenu(e, {
             id,
@@ -1254,17 +1295,6 @@ export default function RoomView({ session, onLeave }) {
         />
       )}
 
-      {fullscreenTileData && (
-        <TileLightbox
-          track={fullscreenTileData.track}
-          label={fullscreenTileData.label}
-          muted={fullscreenTileData.muted}
-          fallbackInitial={fullscreenTileData.fallbackInitial}
-          isScreen={fullscreenTileData.isScreen}
-          onClose={() => setFullscreenTileId(null)}
-        />
-      )}
-
       {settingsOpen && (
         <SettingsModal
           isOpen={settingsOpen}
@@ -1279,6 +1309,17 @@ export default function RoomView({ session, onLeave }) {
           onSelectAttenuation={setAttenuationDb}
           theme={theme}
           onSelectTheme={setTheme}
+        />
+      )}
+
+      {fullscreenTileData && (
+        <TileLightbox
+          track={fullscreenTileData.track}
+          label={fullscreenTileData.label}
+          muted={fullscreenTileData.muted}
+          fallbackInitial={fullscreenTileData.fallbackInitial}
+          isScreen={fullscreenTileData.isScreen}
+          onClose={() => setFullscreenTileId(null)}
         />
       )}
     </div>
