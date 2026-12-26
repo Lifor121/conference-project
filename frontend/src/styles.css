@@ -900,9 +900,14 @@ label {
   overflow-y: auto;
   overflow-x: hidden;
   position: relative;
+  container-type: size;
   scrollbar-width: thin;
   scrollbar-color: var(--border-hover) transparent;
   -webkit-overflow-scrolling: touch;
+}
+
+.room-video-stage.is-spotlight {
+  padding: 6px 10px;
 }
 
 .room-video-stage::-webkit-scrollbar {
@@ -1068,7 +1073,7 @@ label {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 8px;
   overflow: hidden;
 }
 
@@ -1076,10 +1081,10 @@ label {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 10px;
+  gap: 8px;
   overflow-x: auto;
   overflow-y: hidden;
-  padding: 4px 6px 8px;
+  padding: 2px 4px;
   flex-shrink: 0;
   scrollbar-width: thin;
 }
@@ -1090,6 +1095,7 @@ label {
 
 .spotlight-filmstrip::-webkit-scrollbar {
   height: 5px;
+  width: 5px;
 }
 
 .spotlight-filmstrip::-webkit-scrollbar-track {
@@ -1102,11 +1108,34 @@ label {
 }
 
 .video-tile.is-thumbnail {
-  height: 100px;
+  height: 76px;
   width: auto;
   aspect-ratio: 16 / 9;
   flex-shrink: 0;
   border-radius: var(--radius-md);
+}
+
+@container (min-width: 860px) and (min-aspect-ratio: 13/10) {
+  .spotlight-layout {
+    flex-direction: row-reverse;
+    align-items: stretch;
+  }
+
+  .spotlight-filmstrip {
+    flex-direction: column;
+    justify-content: flex-start;
+    width: 168px;
+    height: 100%;
+    overflow-x: hidden;
+    overflow-y: auto;
+    padding: 2px;
+  }
+
+  .video-tile.is-thumbnail {
+    width: 100%;
+    height: auto;
+    aspect-ratio: 16 / 9;
+  }
 }
 
 .video-tile.is-thumbnail:hover {
@@ -1162,10 +1191,12 @@ label {
 
 .video-tile.is-focused.no-video,
 .video-tile.is-focused.stream-placeholder {
-  width: min(100%, calc((100vh - 220px) * 16 / 9), 920px);
+  width: 100%;
+  max-width: 100%;
+  max-height: 100%;
   aspect-ratio: 16 / 9;
   background: var(--tile-bg);
-  min-height: 240px;
+  min-height: 200px;
 }
 
 .video-tile.is-focused.no-video .tile-avatar-circle {
@@ -1270,28 +1301,59 @@ label {
   transform: translateY(0);
 }
 
-.stream-stop-watch-btn {
+.tile-top-actions {
   position: absolute;
   top: 8px;
   right: 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  z-index: 5;
+}
+
+.tile-fullscreen-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(25, 33, 46, 0.82);
+  backdrop-filter: blur(8px);
+  color: #f1f5f9;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: auto;
+  transition: opacity var(--transition-fast), background-color var(--transition-fast), color var(--transition-fast);
+  touch-action: manipulation;
+}
+
+.tile-fullscreen-btn:hover {
+  background: rgba(44, 55, 75, 0.94);
+  color: #ffffff;
+}
+
+.stream-stop-watch-btn {
   background: rgba(25, 33, 46, 0.82);
   backdrop-filter: blur(8px);
   color: #f1f5f9;
   border: 1px solid rgba(255, 255, 255, 0.15);
   border-radius: var(--radius-sm);
-  padding: 4px 10px;
+  padding: 5px 10px;
   font-size: 11px;
   font-weight: 500;
   cursor: pointer;
   opacity: 0;
   pointer-events: auto;
   transition: opacity var(--transition-fast), color var(--transition-fast), background var(--transition-fast);
-  z-index: 5;
   touch-action: manipulation;
 }
 
 .video-tile:hover .stream-stop-watch-btn,
-.video-tile:focus-within .stream-stop-watch-btn {
+.video-tile:focus-within .stream-stop-watch-btn,
+.video-tile:hover .tile-fullscreen-btn,
+.video-tile:focus-within .tile-fullscreen-btn {
   opacity: 1;
 }
 
@@ -1302,9 +1364,103 @@ label {
 }
 
 @media (hover: none) {
-  .stream-stop-watch-btn {
-    opacity: 0.85;
+  .stream-stop-watch-btn,
+  .tile-fullscreen-btn {
+    opacity: 0.82;
   }
+}
+
+/* Полноэкранный просмотр плитки участника / трансляции */
+.tile-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  background: rgba(8, 12, 18, 0.94);
+  backdrop-filter: blur(10px);
+  animation: chatLightboxIn 0.16s ease-out;
+}
+
+.tile-lightbox-header {
+  flex: 0 0 56px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: env(safe-area-inset-top, 0px) 16px 0;
+  height: calc(56px + env(safe-area-inset-top, 0px));
+  flex-basis: calc(56px + env(safe-area-inset-top, 0px));
+  border-bottom: 1px solid rgba(207, 220, 227, 0.12);
+  color: #EFF7FA;
+}
+
+.tile-lightbox-meta {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tile-lightbox-title {
+  font-size: 14px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tile-lightbox-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.tile-lightbox-stop-btn {
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
+  background: rgba(255, 255, 255, 0.08);
+  color: #EFF7FA;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.tile-lightbox-stop-btn:hover {
+  background: var(--danger);
+  color: #ffffff;
+}
+
+.tile-lightbox-stage {
+  flex: 1 1 0%;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px 16px calc(16px + env(safe-area-inset-bottom, 0px));
+}
+
+.tile-lightbox-video {
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  border-radius: var(--radius-sm);
+}
+
+.tile-lightbox-avatar {
+  width: 132px;
+  height: 132px;
+  border-radius: 50%;
+  background: rgba(34, 43, 59, 0.9);
+  color: #EFF7FA;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 48px;
+  font-weight: 600;
 }
 
 /* Компактный режим в filmstrip (thumbnail) */
@@ -3141,6 +3297,7 @@ label {
 @media (prefers-reduced-motion: reduce) {
   .chat-drawer,
   .chat-lightbox,
+  .tile-lightbox,
   .chat-context-menu,
   .tile-context-menu,
   .stage-spinner,
@@ -3338,19 +3495,23 @@ label {
     font-size: 20px;
   }
 
+  .room-video-stage.is-spotlight {
+    padding: 4px 6px;
+  }
+
   /* Режим фокусировки на мобильных */
   .spotlight-layout {
-    gap: 8px;
+    gap: 6px;
   }
 
   .spotlight-filmstrip {
     justify-content: flex-start;
-    padding: 0 4px 6px;
-    gap: 8px;
+    padding: 0 2px 4px;
+    gap: 6px;
   }
 
   .video-tile.is-thumbnail {
-    height: 72px;
+    height: 58px;
     border-radius: var(--radius-sm);
   }
 

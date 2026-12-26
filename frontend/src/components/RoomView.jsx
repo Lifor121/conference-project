@@ -20,6 +20,7 @@ import SettingsModal from './SettingsModal.jsx'
 import {
   AlertCircleIcon,
   ChatIcon,
+  CloseIcon,
   LeaveIcon,
   MicIcon,
   MicOffIcon,
@@ -57,10 +58,8 @@ function SpotlightStage({ children, aspectRatio }) {
 
   const fittedStyle = useMemo(() => {
     if (!stageBounds.width || !stageBounds.height) return undefined
-    const padX = 16
-    const padY = 16
-    const maxW = Math.max(100, stageBounds.width - padX)
-    const maxH = Math.max(100, stageBounds.height - padY)
+    const maxW = Math.max(100, stageBounds.width)
+    const maxH = Math.max(100, stageBounds.height)
 
     let ratio = 16 / 9
     if (aspectRatio && typeof aspectRatio === 'string' && aspectRatio.includes('/')) {
@@ -104,6 +103,7 @@ function VideoTile({
   isThumbnail,
   onClick,
   onContextMenu,
+  onFullscreen,
   fittedStyle,
   onAspectRatioChange,
   children,
@@ -182,7 +182,25 @@ function VideoTile({
         </div>
       )}
 
-      {children}
+      {(children || (onFullscreen && !isThumbnail)) && (
+        <div className="tile-top-actions">
+          {children}
+          {onFullscreen && !isThumbnail && (
+            <button
+              type="button"
+              className="tile-fullscreen-btn"
+              onClick={(e) => {
+                e.stopPropagation()
+                onFullscreen()
+              }}
+              title="Открыть на весь экран"
+              aria-label="Открыть на весь экран"
+            >
+              <MaximizeIcon size={15} />
+            </button>
+          )}
+        </div>
+      )}
 
       <div className="tile-info-badge">
         {muted && <MicOffIcon size={14} className="badge-muted-icon" />}
@@ -226,11 +244,99 @@ function AudioSink({ track, volume = 100, muted = false }) {
   return <audio ref={ref} autoPlay />
 }
 
+function TileLightbox({
+  track,
+  label,
+  muted,
+  fallbackInitial,
+  isScreen,
+  onStopWatch,
+  onClose,
+}) {
+  const videoRef = useRef(null)
+  const stream = useMemo(() => (track ? new MediaStream([track]) : null), [track])
+
+  useEffect(() => {
+    if (videoRef.current) videoRef.current.srcObject = stream
+  }, [stream])
+
+  useEffect(() => {
+    if (typeof window?.addEventListener !== 'function') return undefined
+    function handleKeyDown(e) {
+      if (e.key === 'Escape') {
+        e.preventDefault?.()
+        onClose()
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [onClose])
+
+  return (
+    <div
+      className="tile-lightbox"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Полноэкранный просмотр"
+    >
+      <header className="tile-lightbox-header">
+        <div className="tile-lightbox-meta">
+          <span className="tile-lightbox-title" title={label}>{label}</span>
+          {muted && <MicOffIcon size={14} className="badge-muted-icon" />}
+        </div>
+
+        <div className="tile-lightbox-actions">
+          {onStopWatch && (
+            <button
+              type="button"
+              className="tile-lightbox-stop-btn"
+              onClick={onStopWatch}
+              title="Прекратить просмотр трансляции"
+            >
+              Прекратить просмотр
+            </button>
+          )}
+          <button
+            type="button"
+            className="chat-lightbox-btn"
+            onClick={onClose}
+            title="Закрыть просмотр"
+            aria-label="Закрыть просмотр"
+          >
+            <CloseIcon size={18} />
+          </button>
+        </div>
+      </header>
+
+      <div className="tile-lightbox-stage" onClick={onClose}>
+        {stream ? (
+          <video
+            ref={videoRef}
+            autoPlay
+            playsInline
+            muted
+            className={`tile-lightbox-video${isScreen ? ' is-screen' : ''}`}
+            onClick={(e) => e.stopPropagation()}
+          />
+        ) : (
+          <div
+            className="tile-lightbox-avatar"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {fallbackInitial || '?'}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
 function RemotePeerTile({
   peer,
   isThumbnail,
   isFocused,
   onFocus,
+  onFullscreen,
   onContextMenu,
   userMuted,
   fittedStyle,
@@ -252,6 +358,7 @@ function RemotePeerTile({
       isThumbnail={isThumbnail}
       isFocused={isFocused}
       onClick={onFocus}
+      onFullscreen={onFullscreen}
       onContextMenu={onContextMenu}
       fittedStyle={fittedStyle}
       onAspectRatioChange={onAspectRatioChange}
@@ -264,6 +371,7 @@ function RemoteScreenTile({
   isThumbnail,
   isFocused,
   onFocus,
+  onFullscreen,
   isWatching,
   onWatch,
   onStopWatch,
@@ -288,6 +396,22 @@ function RemoteScreenTile({
         title="Нажмите, чтобы развернуть"
         style={isFocused ? fittedStyle : undefined}
       >
+        {onFullscreen && !isThumbnail && (
+          <div className="tile-top-actions">
+            <button
+              type="button"
+              className="tile-fullscreen-btn"
+              onClick={(e) => {
+                e.stopPropagation()
+                onFullscreen()
+              }}
+              title="Открыть на весь экран"
+              aria-label="Открыть на весь экран"
+            >
+              <MaximizeIcon size={15} />
+            </button>
+          </div>
+        )}
         <div className="stream-placeholder-content">
           <div className="stream-placeholder-icon-wrap">
             <ScreenShareIcon size={isThumbnail ? 18 : 26} />
@@ -333,6 +457,7 @@ function RemoteScreenTile({
       isThumbnail={isThumbnail}
       isFocused={isFocused}
       onClick={onFocus}
+      onFullscreen={onFullscreen}
       onContextMenu={onContextMenu}
       fittedStyle={fittedStyle}
       onAspectRatioChange={onAspectRatioChange}
@@ -361,6 +486,7 @@ function TileContextMenu({
   onToggleMute,
   isFocused,
   onToggleFocus,
+  onOpenFullscreen,
   isWatching,
   onWatch,
   onStopWatch,
@@ -528,6 +654,19 @@ function TileContextMenu({
           {isFocused ? <MinimizeIcon size={16} /> : <MaximizeIcon size={16} />}
           <span>{isFocused ? 'Свернуть' : 'Развернуть'}</span>
         </button>
+        {onOpenFullscreen && (
+          <button
+            type="button"
+            className="menu-item-btn"
+            onClick={() => {
+              onOpenFullscreen()
+              onClose()
+            }}
+          >
+            <MaximizeIcon size={16} />
+            <span>На весь экран</span>
+          </button>
+        )}
       </div>
     </div>
   )
@@ -614,6 +753,7 @@ export default function RoomView({ session, onLeave }) {
   const [copied, setCopied] = useState(false)
   const [focusedTileId, setFocusedTileId] = useState(null)
   const [focusedAspectRatio, setFocusedAspectRatio] = useState(null)
+  const [fullscreenTileId, setFullscreenTileId] = useState(null)
   const [contextMenu, setContextMenu] = useState(null)
   const [volumeMap, setVolumeMap] = useState({})
   const [mutedMap, setMutedMap] = useState({})
@@ -693,6 +833,77 @@ export default function RoomView({ session, onLeave }) {
   ], [screenEnabled, localScreenTrack, remotePeers])
 
   const activeFocusedId = tileIds.includes(focusedTileId) ? focusedTileId : null
+  const activeFullscreenId = tileIds.includes(fullscreenTileId) ? fullscreenTileId : null
+
+  const openTileFullscreen = useCallback((id) => {
+    if (id.endsWith('-screen')) {
+      const peerId = id.slice(0, -7)
+      if (!watchedScreens.has(peerId)) {
+        watchScreen(peerId)
+      }
+    }
+    setFullscreenTileId(id)
+    setContextMenu(null)
+  }, [watchedScreens, watchScreen])
+
+  const fullscreenTileData = useMemo(() => {
+    if (!activeFullscreenId) return null
+    if (activeFullscreenId === 'me') {
+      return {
+        track: videoEnabled ? localVideoTrack : null,
+        label: `${session.displayName} (Вы)`,
+        muted: !audioEnabled,
+        fallbackInitial: (session.displayName || 'Я')[0].toUpperCase(),
+        isScreen: false,
+        onStopWatch: null,
+      }
+    }
+    if (activeFullscreenId === 'screen-local') {
+      return {
+        track: localScreenTrack,
+        label: `${session.displayName} · Экран (Вы)`,
+        muted: false,
+        fallbackInitial: 'Э',
+        isScreen: true,
+        onStopWatch: null,
+      }
+    }
+    if (activeFullscreenId.endsWith('-screen')) {
+      const peerId = activeFullscreenId.slice(0, -7)
+      const peer = remotePeers.find((p) => p.id === peerId)
+      if (!peer) return null
+      return {
+        track: peer.tracks['screen:video'],
+        label: `${peer.displayName} · Экран`,
+        muted: false,
+        fallbackInitial: 'Э',
+        isScreen: true,
+        onStopWatch: () => {
+          unwatchScreen(peerId)
+          setFullscreenTileId(null)
+        },
+      }
+    }
+    const peer = remotePeers.find((p) => p.id === activeFullscreenId)
+    if (!peer) return null
+    return {
+      track: peer.tracks['webcam:video'],
+      label: peer.displayName,
+      muted: !peer.tracks['webcam:audio'],
+      fallbackInitial: (peer.displayName || '?')[0].toUpperCase(),
+      isScreen: false,
+      onStopWatch: null,
+    }
+  }, [
+    activeFullscreenId,
+    videoEnabled,
+    localVideoTrack,
+    audioEnabled,
+    session.displayName,
+    localScreenTrack,
+    remotePeers,
+    unwatchScreen,
+  ])
 
   const totalTiles = tileIds.length
 
@@ -700,6 +911,7 @@ export default function RoomView({ session, onLeave }) {
     const handleToggle = () => {
       setFocusedTileId((prev) => (prev === id ? null : id))
     }
+    const handleFullscreen = () => openTileFullscreen(id)
 
     if (id === 'me') {
       return (
@@ -716,6 +928,7 @@ export default function RoomView({ session, onLeave }) {
           fittedStyle={fittedStyle}
           onAspectRatioChange={isFocused ? setFocusedAspectRatio : undefined}
           onClick={handleToggle}
+          onFullscreen={handleFullscreen}
           onContextMenu={(e) =>
             handleContextMenu(e, {
               id: 'me',
@@ -742,6 +955,7 @@ export default function RoomView({ session, onLeave }) {
           fittedStyle={fittedStyle}
           onAspectRatioChange={isFocused ? setFocusedAspectRatio : undefined}
           onClick={handleToggle}
+          onFullscreen={handleFullscreen}
           onContextMenu={(e) =>
             handleContextMenu(e, {
               id: 'screen-local',
@@ -770,6 +984,7 @@ export default function RoomView({ session, onLeave }) {
           onWatch={() => watchScreen(peerId)}
           onStopWatch={() => unwatchScreen(peerId)}
           onFocus={handleToggle}
+          onFullscreen={handleFullscreen}
           onContextMenu={(e) =>
             handleContextMenu(e, {
               id,
@@ -794,6 +1009,7 @@ export default function RoomView({ session, onLeave }) {
         fittedStyle={fittedStyle}
         onAspectRatioChange={isFocused ? setFocusedAspectRatio : undefined}
         onFocus={handleToggle}
+        onFullscreen={handleFullscreen}
         onContextMenu={(e) =>
           handleContextMenu(e, {
             id,
@@ -864,7 +1080,7 @@ export default function RoomView({ session, onLeave }) {
 
       <div className="room-main-area">
         <div className="room-stage-column">
-          <section className="room-video-stage">
+          <section className={`room-video-stage${activeFocusedId ? ' is-spotlight' : ''}`}>
             {activeFocusedId ? (
               <div className="spotlight-layout">
                 <div className="spotlight-filmstrip">
@@ -1029,6 +1245,7 @@ export default function RoomView({ session, onLeave }) {
           onToggleFocus={() => {
             setFocusedTileId((prev) => (prev === contextMenu.id ? null : contextMenu.id))
           }}
+          onOpenFullscreen={() => openTileFullscreen(contextMenu.id)}
           isWatching={contextMenu.type === 'remote-screen' && watchedScreens.has(contextMenu.peerId)}
           onWatch={() => watchScreen(contextMenu.peerId)}
           onStopWatch={() => unwatchScreen(contextMenu.peerId)}
@@ -1036,6 +1253,18 @@ export default function RoomView({ session, onLeave }) {
           videoEnabled={videoEnabled}
           toggleAudio={handleToggleAudio}
           toggleVideo={handleToggleVideo}
+        />
+      )}
+
+      {fullscreenTileData && (
+        <TileLightbox
+          track={fullscreenTileData.track}
+          label={fullscreenTileData.label}
+          muted={fullscreenTileData.muted}
+          fallbackInitial={fullscreenTileData.fallbackInitial}
+          isScreen={fullscreenTileData.isScreen}
+          onStopWatch={fullscreenTileData.onStopWatch}
+          onClose={() => setFullscreenTileId(null)}
         />
       )}
 

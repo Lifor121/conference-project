@@ -932,4 +932,53 @@ describe('UI components (M7 #1–#4)', () => {
     assert.equal(goHomeCalls, 1)
     m.unmount()
   })
+
+  it('RoomView opens tile fullscreen lightbox, auto-watches screen share, and closes on Escape and button', async () => {
+    const watched = []
+    roomMockState.watchScreen = (id) => { watched.push(id) }
+    roomMockState.remotePeers = [{
+      id: 'p2',
+      displayName: 'Bob',
+      detached: false,
+      screenProducerId: 'sp-9',
+      tracks: { 'webcam:audio': null, 'webcam:video': null, 'screen:video': null },
+    }]
+
+    const m = harness.mount(() => RoomView({
+      session: { roomId: 'room-fs', displayName: 'Алиса' },
+      onLeave: () => {},
+    }))
+    await m.flush()
+
+    const fsBtns = findAll(m.tree, (n) => n.type === 'button' && String(n.props?.className || '').includes('tile-fullscreen-btn'))
+    assert.ok(fsBtns.length >= 3)
+
+    // Открытие fullscreen на локальной плитке
+    fsBtns[0].props.onClick({ stopPropagation() {} })
+    await m.flush()
+    let dialog = findAll(m.tree, (n) => n.props?.role === 'dialog' && String(n.props?.className || '').includes('tile-lightbox'))[0]
+    assert.ok(dialog)
+    assert.ok(textOf(dialog).includes('Алиса (Вы)'))
+
+    // Закрытие по Escape
+    globalThis.window.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape', preventDefault() {} }))
+    await m.flush()
+    assert.equal(findAll(m.tree, (n) => String(n.props?.className || '').includes('tile-lightbox')).length, 0)
+
+    // Открытие fullscreen на неподключённой трансляции вызывает watchScreen
+    const fsBtnsAfter = findAll(m.tree, (n) => n.type === 'button' && String(n.props?.className || '').includes('tile-fullscreen-btn'))
+    fsBtnsAfter[2].props.onClick({ stopPropagation() {} })
+    await m.flush()
+    assert.deepEqual(watched, ['p2'])
+    dialog = findAll(m.tree, (n) => n.props?.role === 'dialog' && String(n.props?.className || '').includes('tile-lightbox'))[0]
+    assert.ok(dialog)
+
+    const closeBtn = findAll(dialog, (n) => n.type === 'button' && n.props?.['aria-label'] === 'Закрыть просмотр')[0]
+    assert.ok(closeBtn)
+    closeBtn.props.onClick()
+    await m.flush()
+    assert.equal(findAll(m.tree, (n) => String(n.props?.className || '').includes('tile-lightbox')).length, 0)
+
+    m.unmount()
+  })
 })
