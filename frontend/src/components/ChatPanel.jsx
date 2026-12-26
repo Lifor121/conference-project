@@ -16,8 +16,15 @@ import {
   TrashIcon,
   VolumeIcon,
   VolumeOffIcon,
+  ZoomInIcon,
+  ZoomOutIcon,
 } from './icons.jsx'
 import { getSavedChatWidthRaw, setSavedChatWidth } from '../preferences.js'
+import {
+  LIGHTBOX_MAX_ZOOM,
+  LIGHTBOX_MIN_ZOOM,
+  useLightboxZoom,
+} from '../hooks/useLightboxZoom.js'
 
 const DEFAULT_MAX_FILES = 5
 const DEFAULT_MAX_FILE_SIZE_BYTES = 25 * 1024 * 1024
@@ -230,6 +237,8 @@ function ChatVideoPlayer({
   initialTime = 0,
   initialVolume = 1,
   initialMuted = false,
+  zoomTransform = null,
+  onConsumeDragged,
   onOpenFullscreen,
   onCloseFullscreen,
   onContextMenu,
@@ -334,57 +343,91 @@ function ChatVideoPlayer({
   const effectiveVolume = muted ? 0 : volume
   const progressPercent = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0
   const volumePercent = Math.min(100, Math.max(0, effectiveVolume * 100))
+  const zoom = zoomTransform?.zoom ?? 1
+  const pan = zoomTransform?.pan ?? { x: 0, y: 0 }
+
+  const videoEl = (
+    <video
+      ref={videoRef}
+      className="chat-attachment-video"
+      src={attachment.download_url}
+      preload="metadata"
+      autoPlay={autoPlay}
+      playsInline
+      onClick={(e) => {
+        e?.stopPropagation?.()
+        if (isLightbox && onConsumeDragged?.()) return
+        togglePlay()
+      }}
+      onDoubleClick={isLightbox ? undefined : handleScreenAction}
+      onLoadedMetadata={(e) => {
+        const target = e.currentTarget || videoRef.current
+        if (target) {
+          target.volume = volume
+          target.muted = muted
+          if (!seekAppliedRef.current && initialTime > 0) {
+            seekAppliedRef.current = true
+            target.currentTime = initialTime
+          }
+          const d = Number(target.duration) || 0
+          setDuration(d)
+        }
+      }}
+      onTimeUpdate={(e) => {
+        const t = Number(e.currentTarget?.currentTime ?? videoRef.current?.currentTime) || 0
+        setCurrentTime(t)
+      }}
+      onPlay={() => setPlaying(true)}
+      onPause={() => setPlaying(false)}
+      onEnded={() => setPlaying(false)}
+    />
+  )
+
+  const playOverlayEl = !playing ? (
+    <button
+      type="button"
+      className="chat-video-play-overlay"
+      onClick={(e) => {
+        e?.stopPropagation?.()
+        togglePlay()
+      }}
+      onPointerDown={isLightbox ? (e) => e.stopPropagation() : undefined}
+      onDoubleClick={isLightbox ? (e) => e.stopPropagation() : undefined}
+      title="Воспроизвести"
+      aria-label="Воспроизвести"
+    >
+      <PlayIcon size={isLightbox ? 24 : 20} />
+    </button>
+  ) : null
 
   return (
     <div
       className={`chat-attachment-media is-video chat-video-player${isLightbox ? ' is-lightbox' : ''}`}
       onContextMenu={onContextMenu}
-      onClick={isLightbox ? (e) => e.stopPropagation() : undefined}
     >
-      <video
-        ref={videoRef}
-        className="chat-attachment-video"
-        src={attachment.download_url}
-        preload="metadata"
-        autoPlay={autoPlay}
-        playsInline
-        onClick={togglePlay}
-        onDoubleClick={handleScreenAction}
-        onLoadedMetadata={(e) => {
-          const target = e.currentTarget || videoRef.current
-          if (target) {
-            target.volume = volume
-            target.muted = muted
-            if (!seekAppliedRef.current && initialTime > 0) {
-              seekAppliedRef.current = true
-              target.currentTime = initialTime
-            }
-            const d = Number(target.duration) || 0
-            setDuration(d)
-          }
-        }}
-        onTimeUpdate={(e) => {
-          const t = Number(e.currentTarget?.currentTime ?? videoRef.current?.currentTime) || 0
-          setCurrentTime(t)
-        }}
-        onPlay={() => setPlaying(true)}
-        onPause={() => setPlaying(false)}
-        onEnded={() => setPlaying(false)}
-      />
-
-      {!playing && (
-        <button
-          type="button"
-          className="chat-video-play-overlay"
-          onClick={togglePlay}
-          title="Воспроизвести"
-          aria-label="Воспроизвести"
-        >
-          <PlayIcon size={isLightbox ? 24 : 20} />
-        </button>
+      {isLightbox ? (
+        <div className="chat-video-lightbox-frame">
+          <div
+            className="chat-lightbox-viewport"
+            style={{ transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})` }}
+          >
+            {videoEl}
+          </div>
+          {playOverlayEl}
+        </div>
+      ) : (
+        <>
+          {videoEl}
+          {playOverlayEl}
+        </>
       )}
 
-      <div className="chat-video-controls" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="chat-video-controls"
+        onClick={(e) => e.stopPropagation()}
+        onPointerDown={isLightbox ? (e) => e.stopPropagation() : undefined}
+        onDoubleClick={isLightbox ? (e) => e.stopPropagation() : undefined}
+      >
         <button
           type="button"
           className="chat-video-ctrl-btn"
@@ -485,6 +528,8 @@ export default function ChatPanel({
   const fileInputRef = useRef(null)
   const textareaRef = useRef(null)
   const contextMenuRef = useRef(null)
+  const lightboxRootRef = useRef(null)
+  const lightboxStageRef = useRef(null)
   const fileSeqRef = useRef(0)
   const shouldAutoScrollRef = useRef(true)
   const stagedFilesRef = useRef([])
@@ -519,6 +564,25 @@ export default function ChatPanel({
   }, [lightboxId, lightboxItems])
 
   const activeLightboxItem = activeLightboxIndex >= 0 ? lightboxItems[activeLightboxIndex] : null
+
+  const {
+    zoom: lightboxZoom,
+    pan: lightboxPan,
+    dragging: lightboxDragging,
+    zoomIn: lightboxZoomIn,
+    zoomOut: lightboxZoomOut,
+    resetZoom: lightboxResetZoom,
+    handleDoubleClick: handleLightboxDoubleClick,
+    handlePointerDown: handleLightboxPointerDown,
+    handlePointerMove: handleLightboxPointerMove,
+    handlePointerUp: handleLightboxPointerUp,
+    consumeDragged: consumeLightboxDragged,
+  } = useLightboxZoom({
+    enabled: Boolean(activeLightboxItem),
+    resetKey: activeLightboxItem?.id || null,
+    rootRef: lightboxRootRef,
+    stageRef: lightboxStageRef,
+  })
 
   const openLightbox = useCallback((id, mediaState = null) => {
     setLightboxMediaState({
@@ -1037,6 +1101,7 @@ export default function ChatPanel({
 
   const lightboxNode = activeLightboxItem ? (
     <div
+      ref={lightboxRootRef}
       className="chat-lightbox"
       role="dialog"
       aria-modal="true"
@@ -1054,6 +1119,38 @@ export default function ChatPanel({
         </div>
 
         <div className="chat-lightbox-actions">
+          <div className="tile-lightbox-zoom">
+            <button
+              type="button"
+              className="chat-lightbox-btn"
+              onClick={lightboxZoomOut}
+              disabled={lightboxZoom <= LIGHTBOX_MIN_ZOOM}
+              title="Уменьшить"
+              aria-label="Уменьшить"
+            >
+              <ZoomOutIcon size={16} />
+            </button>
+            <button
+              type="button"
+              className="tile-lightbox-zoom-label"
+              onClick={lightboxResetZoom}
+              disabled={lightboxZoom === 1}
+              title="Сбросить масштаб"
+              aria-label={`Масштаб ${Math.round(lightboxZoom * 100)}%, сбросить`}
+            >
+              {Math.round(lightboxZoom * 100)}%
+            </button>
+            <button
+              type="button"
+              className="chat-lightbox-btn"
+              onClick={lightboxZoomIn}
+              disabled={lightboxZoom >= LIGHTBOX_MAX_ZOOM}
+              title="Увеличить"
+              aria-label="Увеличить"
+            >
+              <ZoomInIcon size={16} />
+            </button>
+          </div>
           <a
             className="chat-lightbox-btn"
             href={activeLightboxItem.url}
@@ -1076,8 +1173,17 @@ export default function ChatPanel({
       </header>
 
       <div
-        className="chat-lightbox-stage"
-        onClick={closeLightbox}
+        ref={lightboxStageRef}
+        className={`chat-lightbox-stage${lightboxZoom > 1 ? ' is-zoomed' : ''}${lightboxDragging ? ' is-dragging' : ''}`}
+        onClick={() => {
+          if (consumeLightboxDragged()) return
+          if (lightboxZoom <= 1) closeLightbox()
+        }}
+        onDoubleClick={handleLightboxDoubleClick}
+        onPointerDown={handleLightboxPointerDown}
+        onPointerMove={handleLightboxPointerMove}
+        onPointerUp={handleLightboxPointerUp}
+        onPointerCancel={handleLightboxPointerUp}
       >
         {hasMultipleMedia && (
           <button
@@ -1087,6 +1193,8 @@ export default function ChatPanel({
               e.stopPropagation()
               showPrevLightbox()
             }}
+            onPointerDown={(e) => e.stopPropagation()}
+            onDoubleClick={(e) => e.stopPropagation()}
             title="Предыдущий файл"
             aria-label="Предыдущий файл"
           >
@@ -1107,15 +1215,24 @@ export default function ChatPanel({
             initialTime={lightboxMediaState.time}
             initialVolume={lightboxMediaState.volume}
             initialMuted={lightboxMediaState.muted}
+            zoomTransform={{ zoom: lightboxZoom, pan: lightboxPan }}
+            onConsumeDragged={consumeLightboxDragged}
             onCloseFullscreen={closeLightbox}
           />
         ) : (
-          <img
-            className="chat-lightbox-media"
-            src={activeLightboxItem.url}
-            alt={activeLightboxItem.filename}
-            onClick={(e) => e.stopPropagation()}
-          />
+          <div
+            className="chat-lightbox-viewport"
+            style={{ transform: `translate3d(${lightboxPan.x}px, ${lightboxPan.y}px, 0) scale(${lightboxZoom})` }}
+          >
+            <img
+              className="chat-lightbox-media"
+              src={activeLightboxItem.url}
+              alt={activeLightboxItem.filename}
+              draggable={false}
+              onDragStart={(e) => e.preventDefault()}
+              onClick={(e) => e.stopPropagation()}
+            />
+          </div>
         )}
 
         {hasMultipleMedia && (
@@ -1126,6 +1243,8 @@ export default function ChatPanel({
               e.stopPropagation()
               showNextLightbox()
             }}
+            onPointerDown={(e) => e.stopPropagation()}
+            onDoubleClick={(e) => e.stopPropagation()}
             title="Следующий файл"
             aria-label="Следующий файл"
           >

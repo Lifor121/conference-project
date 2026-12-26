@@ -1085,4 +1085,83 @@ describe('ChatPanel UI (M4)', () => {
       panel.unmount()
     }
   })
+
+  it('поддерживает зум и сброс при переключении файлов в Lightbox для изображений и видео', async () => {
+    const messages = [
+      {
+        id: 'zm-1',
+        peer_id: 'peer_other',
+        sender_name: 'Боб',
+        text: '',
+        created_at: '2026-12-24T12:00:00Z',
+        attachments: [
+          {
+            id: 'img-z1',
+            filename: 'photo.png',
+            content_type: 'image/png',
+            size_bytes: 1024,
+            download_url: '/api/rooms/r1/files/img-z1',
+          },
+          {
+            id: 'vid-z1',
+            filename: 'demo.mp4',
+            content_type: 'video/mp4',
+            size_bytes: 4096,
+            download_url: '/api/rooms/r1/files/vid-z1',
+          },
+        ],
+      },
+    ]
+
+    const panel = harness.mount(() => ChatPanel({ messages, myPeerId: 'peer_self_1234' }))
+    try {
+      // Открываем изображение
+      findAll(
+        panel.tree,
+        (n) => n.type === 'button' && String(n.props?.className || '').includes('chat-attachment-preview-btn'),
+      )[0].props.onClick()
+      await panel.flush()
+
+      let dialog = findAll(panel.tree, (n) => n.props?.role === 'dialog')[0]
+      assert.ok(textOf(dialog).includes('100%'))
+
+      findAll(dialog, (n) => n.type === 'button' && n.props?.['aria-label'] === 'Увеличить')[0].props.onClick()
+      await panel.flush()
+      dialog = findAll(panel.tree, (n) => n.props?.role === 'dialog')[0]
+      assert.ok(textOf(dialog).includes('150%'))
+
+      // Переключение на видео через ArrowRight сбрасывает зум на 100%
+      window.dispatchEvent(Object.assign(new Event('keydown'), { key: 'ArrowRight', preventDefault() {} }))
+      await panel.flush()
+      dialog = findAll(panel.tree, (n) => n.props?.role === 'dialog')[0]
+      assert.ok(textOf(dialog).includes('demo.mp4'))
+      assert.ok(textOf(dialog).includes('100%'))
+
+      // Увеличиваем видео до 150%: transform применяется только к viewport, а controls остаются снаружи
+      findAll(dialog, (n) => n.type === 'button' && n.props?.['aria-label'] === 'Увеличить')[0].props.onClick()
+      await panel.flush()
+      dialog = findAll(panel.tree, (n) => n.props?.role === 'dialog')[0]
+      assert.ok(textOf(dialog).includes('150%'))
+
+      const viewport = findAll(dialog, (n) => String(n.props?.className || '').includes('chat-lightbox-viewport'))[0]
+      assert.ok(viewport)
+      assert.match(String(viewport.props?.style?.transform || ''), /scale\(1\.5\)/)
+      assert.equal(
+        findAll(viewport, (n) => String(n.props?.className || '').includes('chat-video-controls')).length,
+        0,
+      )
+      assert.equal(
+        findAll(dialog, (n) => String(n.props?.className || '').includes('chat-video-controls')).length,
+        1,
+      )
+
+      // Уменьшение возвращает к 100%
+      findAll(dialog, (n) => n.type === 'button' && n.props?.['aria-label'] === 'Уменьшить')[0].props.onClick()
+      await panel.flush()
+      dialog = findAll(panel.tree, (n) => n.props?.role === 'dialog')[0]
+      assert.ok(textOf(dialog).includes('100%'))
+    } finally {
+      panel.unmount()
+    }
+  })
 })
