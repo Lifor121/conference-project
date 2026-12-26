@@ -251,7 +251,6 @@ function TileLightbox({
   muted,
   fallbackInitial,
   isScreen,
-  onStopWatch,
   onClose,
 }) {
   const videoRef = useRef(null)
@@ -287,16 +286,6 @@ function TileLightbox({
         </div>
 
         <div className="tile-lightbox-actions">
-          {onStopWatch && (
-            <button
-              type="button"
-              className="tile-lightbox-stop-btn"
-              onClick={onStopWatch}
-              title="Прекратить просмотр трансляции"
-            >
-              Прекратить просмотр
-            </button>
-          )}
           <button
             type="button"
             className="chat-lightbox-btn"
@@ -375,7 +364,6 @@ function RemoteScreenTile({
   onFullscreen,
   isWatching,
   onWatch,
-  onStopWatch,
   onContextMenu,
   fittedStyle,
   onAspectRatioChange,
@@ -462,19 +450,7 @@ function RemoteScreenTile({
       onContextMenu={onContextMenu}
       fittedStyle={fittedStyle}
       onAspectRatioChange={onAspectRatioChange}
-    >
-      <button
-        type="button"
-        className="stream-stop-watch-btn"
-        onClick={(e) => {
-          e.stopPropagation()
-          onStopWatch()
-        }}
-        title="Прекратить просмотр трансляции"
-      >
-        Прекратить просмотр
-      </button>
-    </VideoTile>
+    />
   )
 }
 
@@ -885,7 +861,6 @@ export default function RoomView({ session, onLeave }) {
         muted: !audioEnabled,
         fallbackInitial: (session.displayName || 'Я')[0].toUpperCase(),
         isScreen: false,
-        onStopWatch: null,
       }
     }
     if (activeFullscreenId === 'screen-local') {
@@ -895,7 +870,6 @@ export default function RoomView({ session, onLeave }) {
         muted: false,
         fallbackInitial: 'Э',
         isScreen: true,
-        onStopWatch: null,
       }
     }
     if (activeFullscreenId.endsWith('-screen')) {
@@ -908,10 +882,6 @@ export default function RoomView({ session, onLeave }) {
         muted: false,
         fallbackInitial: 'Э',
         isScreen: true,
-        onStopWatch: () => {
-          unwatchScreen(peerId)
-          setFullscreenTileId(null)
-        },
       }
     }
     const peer = remotePeers.find((p) => p.id === activeFullscreenId)
@@ -922,7 +892,6 @@ export default function RoomView({ session, onLeave }) {
       muted: !peer.tracks['webcam:audio'],
       fallbackInitial: (peer.displayName || '?')[0].toUpperCase(),
       isScreen: false,
-      onStopWatch: null,
     }
   }, [
     activeFullscreenId,
@@ -932,7 +901,6 @@ export default function RoomView({ session, onLeave }) {
     session.displayName,
     localScreenTrack,
     remotePeers,
-    unwatchScreen,
   ])
 
   const totalTiles = tileIds.length
@@ -1012,7 +980,6 @@ export default function RoomView({ session, onLeave }) {
           fittedStyle={fittedStyle}
           onAspectRatioChange={isFocused ? setFocusedAspectRatio : undefined}
           onWatch={() => watchScreen(peerId)}
-          onStopWatch={() => unwatchScreen(peerId)}
           onFocus={handleToggle}
           onFullscreen={handleFullscreen}
           onContextMenu={(e) =>
@@ -1294,7 +1261,6 @@ export default function RoomView({ session, onLeave }) {
           muted={fullscreenTileData.muted}
           fallbackInitial={fullscreenTileData.fallbackInitial}
           isScreen={fullscreenTileData.isScreen}
-          onStopWatch={fullscreenTileData.onStopWatch}
           onClose={() => setFullscreenTileId(null)}
         />
       )}

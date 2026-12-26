@@ -328,6 +328,7 @@ export function useRoom({ session }) {
     producers: new Map(),       // 'webcam:audio' | 'webcam:video' | 'screen:video' -> Producer
     consumers: new Map(),       // consumerId -> { consumer, peerId, key, paused, producerPaused, userPaused, needsServerPause }
     watchedScreens: new Set(),  // peerId участников, чей экран пользователь сейчас смотрит
+    unwatchedScreens: new Set(), // peerId участников, чей экран пользователь явно поставил на паузу
     screenProducers: new Map(), // peerId -> producerId для screen:video
     consumeScreen: null,
     pendingCloseProducers: new Set(), // отложенные closeProducer во время reconnecting
@@ -1180,6 +1181,7 @@ export function useRoom({ session }) {
     const refs = r.current
     const producerId = refs.screenProducers.get(peerId)
     if (!producerId || !refs.signaling) return
+    refs.unwatchedScreens.delete(peerId)
     refs.watchedScreens.add(peerId)
     setWatchedScreens(new Set(refs.watchedScreens))
 
@@ -1234,6 +1236,7 @@ export function useRoom({ session }) {
 
   const unwatchScreen = useCallback(async (peerId) => {
     const refs = r.current
+    refs.unwatchedScreens.add(peerId)
     if (refs.watchedScreens.delete(peerId)) {
       setWatchedScreens(new Set(refs.watchedScreens))
     }
@@ -1314,6 +1317,7 @@ export function useRoom({ session }) {
         if (info.peerId === peerId_) pendingProducerIds.delete(prodId)
       }
       refs.screenProducers.delete(peerId_)
+      refs.unwatchedScreens.delete(peerId_)
       if (refs.watchedScreens.delete(peerId_)) syncWatchedScreens()
       setRemotePeers((prev) => prev.filter((p) => p.id !== peerId_))
     }
@@ -1633,6 +1637,7 @@ export function useRoom({ session }) {
       for (const [pId, prodId] of [...refs.screenProducers]) {
         if (prodId !== producerId) continue
         refs.screenProducers.delete(pId)
+        refs.unwatchedScreens.delete(pId)
         if (refs.watchedScreens.delete(pId)) syncWatchedScreens()
         setRemotePeers((prev) =>
           prev.map((p) =>
@@ -1664,7 +1669,12 @@ export function useRoom({ session }) {
           break
         case 'newProducer':
           if (isScreenVideo(data)) {
+            const isFirstRemoteScreen = refs.screenProducers.size === 0
             refs.screenProducers.set(data.peerId, data.producerId)
+            if (isFirstRemoteScreen && !refs.unwatchedScreens.has(data.peerId)) {
+              refs.watchedScreens.add(data.peerId)
+              syncWatchedScreens()
+            }
             setRemotePeers((prev) =>
               prev.map((p) =>
                 p.id === data.peerId
@@ -1676,7 +1686,7 @@ export function useRoom({ session }) {
                   : p,
               ),
             )
-            // Экран потребляем лениво — только после нажатия «Смотреть стрим»
+            // Первый чужой экран показываем сразу, второй и далее — лениво по кнопке «Смотреть стрим»
             if (refs.watchedScreens.has(data.peerId)) {
               refs.consumeScreen(data.peerId, data.producerId)
             }
@@ -1810,6 +1820,14 @@ export function useRoom({ session }) {
           watchedChanged = true
         }
       }
+      for (const pId of [...refs.unwatchedScreens]) {
+        if (!incomingScreens.has(pId)) refs.unwatchedScreens.delete(pId)
+      }
+      if (refs.watchedScreens.size === 0 && refs.unwatchedScreens.size === 0 && refs.screenProducers.size === 1) {
+        const [firstPeerId] = refs.screenProducers.keys()
+        refs.watchedScreens.add(firstPeerId)
+        watchedChanged = true
+      }
       if (watchedChanged) syncWatchedScreens()
 
       // consumer'ы, чей producer исчез, пока нас не было
@@ -1919,6 +1937,14 @@ export function useRoom({ session }) {
           refs.watchedScreens.delete(pId)
           watchedChanged = true
         }
+      }
+      for (const pId of [...refs.unwatchedScreens]) {
+        if (!incomingScreens.has(pId)) refs.unwatchedScreens.delete(pId)
+      }
+      if (refs.watchedScreens.size === 0 && refs.unwatchedScreens.size === 0 && refs.screenProducers.size === 1) {
+        const [firstPeerId] = refs.screenProducers.keys()
+        refs.watchedScreens.add(firstPeerId)
+        watchedChanged = true
       }
       if (watchedChanged) syncWatchedScreens()
 
@@ -2327,6 +2353,7 @@ export function useRoom({ session }) {
       refs.producers.get('screen:video')?.track?.stop?.()
       refs.producers.clear()
       refs.watchedScreens.clear()
+      refs.unwatchedScreens.clear()
       refs.screenProducers.clear()
       refs.consumeScreen = null
       refs.pendingCloseProducers.clear()

@@ -1215,26 +1215,30 @@ label {
 }
 
 .stream-placeholder-content {
+  position: absolute;
+  inset: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 12px;
+  gap: 8px;
   text-align: center;
-  padding: 16px;
+  padding: 12px 12px 32px;
+  overflow: hidden;
   pointer-events: auto;
   z-index: 2;
 }
 
 .stream-placeholder-icon-wrap {
-  width: 52px;
-  height: 52px;
+  width: 44px;
+  height: 44px;
   border-radius: var(--radius-md);
   background: var(--surface);
   color: var(--text-muted);
   display: flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
 }
 
 .stream-live-pill {
@@ -1281,6 +1285,8 @@ label {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  max-width: 100%;
+  white-space: nowrap;
   background: var(--accent);
   color: #ffffff;
   border: none;
@@ -1334,37 +1340,12 @@ label {
   color: #ffffff;
 }
 
-.stream-stop-watch-btn {
-  background: rgba(25, 33, 46, 0.82);
-  backdrop-filter: blur(8px);
-  color: #f1f5f9;
-  border: 1px solid rgba(255, 255, 255, 0.15);
-  border-radius: var(--radius-sm);
-  padding: 5px 10px;
-  font-size: 11px;
-  font-weight: 500;
-  cursor: pointer;
-  opacity: 0;
-  pointer-events: auto;
-  transition: opacity var(--transition-fast), color var(--transition-fast), background var(--transition-fast);
-  touch-action: manipulation;
-}
-
-.video-tile:hover .stream-stop-watch-btn,
-.video-tile:focus-within .stream-stop-watch-btn,
 .video-tile:hover .tile-fullscreen-btn,
 .video-tile:focus-within .tile-fullscreen-btn {
   opacity: 1;
 }
 
-.stream-stop-watch-btn:hover {
-  background: var(--danger);
-  color: #ffffff;
-  border-color: transparent;
-}
-
 @media (hover: none) {
-  .stream-stop-watch-btn,
   .tile-fullscreen-btn {
     opacity: 0.82;
   }
@@ -1417,21 +1398,6 @@ label {
   flex-shrink: 0;
 }
 
-.tile-lightbox-stop-btn {
-  padding: 6px 12px;
-  border-radius: var(--radius-sm);
-  background: rgba(255, 255, 255, 0.08);
-  color: #EFF7FA;
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.tile-lightbox-stop-btn:hover {
-  background: var(--danger);
-  color: #ffffff;
-}
-
 .tile-lightbox-stage {
   flex: 1 1 0%;
   min-height: 0;
@@ -1466,7 +1432,7 @@ label {
 /* Компактный режим в filmstrip (thumbnail) */
 .video-tile.is-thumbnail.stream-placeholder .stream-placeholder-content {
   gap: 4px;
-  padding: 4px;
+  padding: 4px 4px 20px;
 }
 
 .video-tile.is-thumbnail.stream-placeholder .stream-placeholder-icon-wrap {
@@ -3437,40 +3403,28 @@ label {
     aspect-ratio: auto;
   }
 
-  /* 3 участника: два столбика, квадраты, 3-я плитка по центру */
-  .video-grid[data-count="3"] {
+  /* 3–6 участников: 2 колонки квадратных плиток */
+  .video-grid[data-count="3"],
+  .video-grid[data-count="4"],
+  .video-grid[data-count="5"],
+  .video-grid[data-count="6"] {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: auto;
     gap: 8px;
     width: 100%;
     margin: auto 0;
   }
 
-  .video-grid[data-count="3"] .video-tile {
+  .video-grid[data-count="3"] .video-tile,
+  .video-grid[data-count="4"] .video-tile,
+  .video-grid[data-count="5"] .video-tile,
+  .video-grid[data-count="6"] .video-tile {
     width: 100%;
     aspect-ratio: 1 / 1;
   }
 
-  .video-grid[data-count="3"] .video-tile:last-child {
-    grid-column: 1 / -1;
-    justify-self: center;
-    width: calc(50% - 4px);
-    aspect-ratio: 1 / 1;
-  }
-
-  /* 4 участника: аккуратный квадрат 2x2 */
-  .video-grid[data-count="4"] {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px;
-    width: 100%;
-    margin: auto 0;
-  }
-
-  .video-grid[data-count="4"] .video-tile {
-    width: 100%;
-    aspect-ratio: 1 / 1;
-  }
-
-  /* 5+ участников: квадраты по 2 в ряд со скроллингом */
+  /* Нечётное количество плиток (3, 5, 7, 9): последняя по центру */
+  .video-grid[data-count="3"] .video-tile:last-child,
   .video-grid[data-count="5"] .video-tile:last-child,
   .video-grid[data-count="7"] .video-tile:last-child,
   .video-grid[data-count="9"] .video-tile:last-child {
@@ -3542,6 +3496,33 @@ label {
     width: 80px;
     height: 80px;
     font-size: 32px;
+  }
+
+  .video-tile.stream-placeholder:not(.is-focused) .stream-placeholder-content {
+    gap: 6px;
+    padding: 8px 8px 28px;
+  }
+
+  .video-tile.stream-placeholder:not(.is-focused) .stream-placeholder-icon-wrap {
+    width: 34px;
+    height: 34px;
+    border-radius: var(--radius-sm);
+  }
+
+  .video-tile.stream-placeholder:not(.is-focused) .stream-placeholder-icon-wrap svg {
+    width: 18px;
+    height: 18px;
+  }
+
+  .video-tile.stream-placeholder:not(.is-focused) .stream-placeholder-author,
+  .video-tile.stream-placeholder:not(.is-focused) .stream-placeholder-sub {
+    display: none;
+  }
+
+  .video-tile.stream-placeholder:not(.is-focused) .stream-watch-btn {
+    padding: 5px 10px;
+    font-size: 12px;
+    gap: 5px;
   }
 
   .video-tile.is-focused .tile-video-element {

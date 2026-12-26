@@ -1782,41 +1782,42 @@ describe('useRoom', () => {
     await hook.flush()
 
     const sig = testEnv.signalingInstances[0]
-    // При входе потребляется только webcam:video, screen:video не потребляется
-    assert.deepEqual(consumeCalls, ['cam-2'])
+    // При входе первый чужой screen:video (p2) автопотребляется вместе с webcam:video
+    assert.deepEqual(consumeCalls, ['cam-2', 'scr-2'])
     assert.equal(hook.current.remotePeers[0].screenProducerId, 'scr-2')
-    assert.equal(hook.current.remotePeers[0].tracks['screen:video'], undefined)
-    assert.equal(hook.current.watchedScreens.size, 0)
+    assert.ok(hook.current.remotePeers[0].tracks['screen:video'])
+    assert.equal(hook.current.watchedScreens.has('p2'), true)
 
-    // Живое уведомление newProducer для screen:video также не запускает consume
+    // Живое уведомление newProducer для второго чужого экрана (p3) остаётся ленивым
     sig.opts.onNotification('newPeer', { peerId: 'p3', displayName: 'Carol' })
     sig.opts.onNotification('newProducer', { peerId: 'p3', producerId: 'scr-3', kind: 'video', source: 'screen' })
     await hook.flush()
-    assert.deepEqual(consumeCalls, ['cam-2'])
-    assert.equal(hook.current.remotePeers[1].screenProducerId, 'scr-3')
-
-    // Клик «Смотреть стрим» запускает consume + resumeConsumer для p2
-    await hook.current.watchScreen('p2')
-    await hook.flush()
     assert.deepEqual(consumeCalls, ['cam-2', 'scr-2'])
-    assert.equal(hook.current.watchedScreens.has('p2'), true)
-    assert.ok(hook.current.remotePeers[0].tracks['screen:video'])
+    assert.equal(hook.current.remotePeers[1].screenProducerId, 'scr-3')
+    assert.equal(hook.current.watchedScreens.has('p3'), false)
+
+    // Клик «Смотреть стрим» запускает consume + resumeConsumer для p3
+    await hook.current.watchScreen('p3')
+    await hook.flush()
+    assert.deepEqual(consumeCalls, ['cam-2', 'scr-2', 'scr-3'])
+    assert.equal(hook.current.watchedScreens.has('p3'), true)
+    assert.ok(hook.current.remotePeers[1].tracks['screen:video'])
 
     // «Прекратить просмотр» ставит consumer на паузу и шлёт pauseConsumer, сохраняя screenProducerId
-    await hook.current.unwatchScreen('p2')
+    await hook.current.unwatchScreen('p3')
     await hook.flush()
-    assert.equal(hook.current.watchedScreens.has('p2'), false)
-    assert.equal(hook.current.remotePeers[0].tracks['screen:video'], null)
-    assert.equal(hook.current.remotePeers[0].screenProducerId, 'scr-2')
-    assert.equal(createdConsumers[1].paused, true)
-    assert.ok(sig.requests.some((r) => r.method === 'pauseConsumer' && r.data.consumerId === 'c-scr-2'))
+    assert.equal(hook.current.watchedScreens.has('p3'), false)
+    assert.equal(hook.current.remotePeers[1].tracks['screen:video'], null)
+    assert.equal(hook.current.remotePeers[1].screenProducerId, 'scr-3')
+    assert.equal(createdConsumers[2].paused, true)
+    assert.ok(sig.requests.some((r) => r.method === 'pauseConsumer' && r.data.consumerId === 'c-scr-3'))
 
     // Повторный «Смотреть стрим» переиспользует существующий consumer без нового consume
-    await hook.current.watchScreen('p2')
+    await hook.current.watchScreen('p3')
     await hook.flush()
-    assert.deepEqual(consumeCalls, ['cam-2', 'scr-2'])
-    assert.equal(createdConsumers[1].paused, false)
-    assert.ok(hook.current.remotePeers[0].tracks['screen:video'])
+    assert.deepEqual(consumeCalls, ['cam-2', 'scr-2', 'scr-3'])
+    assert.equal(createdConsumers[2].paused, false)
+    assert.ok(hook.current.remotePeers[1].tracks['screen:video'])
   })
 
   it('handles unwatchScreen races, reconnect userPaused isolation, producerClosed, and peerClosed (M7 #1)', async (t) => {
@@ -1871,7 +1872,7 @@ describe('useRoom', () => {
           producerPaused: false,
         }
       }
-      if (method === 'resumeConsumer' && data.consumerId === 'c-scr-2') {
+      if (method === 'resumeConsumer' && data.consumerId === 'c-scr-3') {
         return new Promise((res) => { resolveResumeScreen = res })
       }
       if (method === 'pauseConsumer' && failPauseOnce) {
@@ -1887,34 +1888,49 @@ describe('useRoom', () => {
     await hook.flush()
 
     const sig = testEnv.signalingInstances[0]
-    // 1. unwatchScreen пока resumeConsumer ещё в пути -> после ответа consumer остаётся на паузе
-    const watchP = hook.current.watchScreen('p2')
+    // При входе в комнату с 2 чужими экранами (p2 и p3) оба остаются ленивыми
+    assert.equal(hook.current.watchedScreens.size, 0)
+    assert.equal(createdConsumers.length, 0)
+    assert.equal(hook.current.remotePeers[0].tracks['screen:video'], undefined)
+    assert.equal(hook.current.remotePeers[1].tracks['screen:video'], undefined)
+
+    // Подключаем p2 и ставим на паузу, чтобы проверить, что reconcilePeers не снимает паузу
+    await hook.current.watchScreen('p2')
+    await hook.flush()
+    assert.equal(hook.current.watchedScreens.has('p2'), true)
+    await hook.current.unwatchScreen('p2')
+    await hook.flush()
+
+    // 1. unwatchScreen пока resumeConsumer ещё в пути для p3 (второго экрана) -> после ответа consumer остаётся на паузе
+    const watchP = hook.current.watchScreen('p3')
     await hook.flush()
     assert.ok(resolveResumeScreen)
 
     failPauseOnce = true
-    await hook.current.unwatchScreen('p2')
+    await hook.current.unwatchScreen('p3')
     resolveResumeScreen({})
     await watchP
     await hook.flush()
 
-    assert.equal(createdConsumers[0].paused, true)
-    assert.equal(hook.current.remotePeers[0].tracks['screen:video'], null)
+    assert.equal(createdConsumers[1].paused, true)
+    assert.equal(hook.current.remotePeers[1].tracks['screen:video'], null)
 
     // 2. producerResumed не снимает пользовательскую паузу
-    sig.opts.onNotification('producerPaused', { producerId: 'scr-2' })
-    sig.opts.onNotification('producerResumed', { producerId: 'scr-2' })
+    sig.opts.onNotification('producerPaused', { producerId: 'scr-3' })
+    sig.opts.onNotification('producerResumed', { producerId: 'scr-3' })
     await hook.flush()
-    assert.equal(createdConsumers[0].paused, true)
-    assert.equal(hook.current.remotePeers[0].tracks['screen:video'], null)
+    assert.equal(createdConsumers[1].paused, true)
+    assert.equal(hook.current.remotePeers[1].tracks['screen:video'], null)
 
     // 3. reconcilePeers (resumed=true) не снимает userPaused даже при prod.paused=false на сервере
     sig.opts.onOpen()
     await hook.flush()
     assert.equal(createdConsumers[0].paused, true)
     assert.equal(hook.current.remotePeers[0].tracks['screen:video'], null)
+    assert.equal(createdConsumers[1].paused, true)
+    assert.equal(hook.current.remotePeers[1].tracks['screen:video'], null)
 
-    // 4. producerClosed очищает screenProducerId даже если экран p3 никогда не смотрели
+    // 4. producerClosed очищает screenProducerId у p3
     assert.equal(hook.current.remotePeers[1].screenProducerId, 'scr-3')
     sig.opts.onNotification('producerClosed', { producerId: 'scr-3' })
     await hook.flush()
@@ -2124,28 +2140,46 @@ describe('useRoom', () => {
           resumed: false,
           iceServers: [],
           rtpCapabilities: { codecs: [] },
-          peers: [{
-            id: 'p2',
-            displayName: 'Bob',
-            producers: [{ producerId: 'scr-2', kind: 'video', source: 'screen', paused: false }],
-          }],
+          peers: [
+            {
+              id: 'p1',
+              displayName: 'Eve',
+              producers: [{ producerId: 'scr-1', kind: 'video', source: 'screen', paused: false }],
+            },
+            {
+              id: 'p2',
+              displayName: 'Bob',
+              producers: [{ producerId: 'scr-2', kind: 'video', source: 'screen', paused: false }],
+            },
+          ],
         }
       }
       if (method === 'createWebRtcTransport') {
         return { id: `tr-${data.direction}`, iceParameters: {}, iceCandidates: [], dtlsParameters: {} }
       }
       if (method === 'consume') {
-        return new Promise((res) => {
-          resolveConsume = () => res({
-            id: 'c-scr-2',
-            producerId: data.producerId,
-            peerId: 'p2',
-            kind: 'video',
-            source: 'screen',
-            rtpParameters: {},
-            producerPaused: false,
+        if (data.producerId === 'scr-2') {
+          return new Promise((res) => {
+            resolveConsume = () => res({
+              id: 'c-scr-2',
+              producerId: data.producerId,
+              peerId: 'p2',
+              kind: 'video',
+              source: 'screen',
+              rtpParameters: {},
+              producerPaused: false,
+            })
           })
-        })
+        }
+        return {
+          id: `c-${data.producerId}`,
+          producerId: data.producerId,
+          peerId: 'p1',
+          kind: 'video',
+          source: 'screen',
+          rtpParameters: {},
+          producerPaused: false,
+        }
       }
       return {}
     }
@@ -2162,7 +2196,7 @@ describe('useRoom', () => {
     const sig = testEnv.signalingInstances[0]
     sig.opts.onNotification('producerClosed', { producerId: 'scr-2' })
     await hook.flush(5)
-    assert.equal(hook.current.remotePeers[0].screenProducerId, null)
+    assert.equal(hook.current.remotePeers[1].screenProducerId, null)
 
     resolveConsume()
     await watchP
@@ -2170,10 +2204,10 @@ describe('useRoom', () => {
 
     assert.equal(createdConsumers.length, 1)
     assert.equal(createdConsumers[0].closed, true)
-    assert.equal(hook.current.remotePeers[0].screenProducerId, null)
-    assert.equal(hook.current.remotePeers[0].tracks['screen:video'], null)
+    assert.equal(hook.current.remotePeers[1].screenProducerId, null)
+    assert.equal(hook.current.remotePeers[1].tracks['screen:video'], null)
     assert.equal(hook.current.watchedScreens.has('p2'), false)
-    assert.equal(sig.requests.filter((r) => r.method === 'resumeConsumer').length, 0)
+    assert.equal(sig.requests.filter((r) => r.method === 'resumeConsumer' && r.data.consumerId === 'c-scr-2').length, 0)
   })
 
   it('drops stale in-flight screen:video consume after replacement newProducer without overwriting newer screenProducerId (M7 #1 / Probe 1.8)', async (t) => {
@@ -2195,11 +2229,18 @@ describe('useRoom', () => {
           resumed: false,
           iceServers: [],
           rtpCapabilities: { codecs: [] },
-          peers: [{
-            id: 'p2',
-            displayName: 'Bob',
-            producers: [{ producerId: 'scr-2', kind: 'video', source: 'screen', paused: false }],
-          }],
+          peers: [
+            {
+              id: 'p1',
+              displayName: 'Eve',
+              producers: [{ producerId: 'scr-1', kind: 'video', source: 'screen', paused: false }],
+            },
+            {
+              id: 'p2',
+              displayName: 'Bob',
+              producers: [{ producerId: 'scr-2', kind: 'video', source: 'screen', paused: false }],
+            },
+          ],
         }
       }
       if (method === 'createWebRtcTransport') {
@@ -2222,7 +2263,7 @@ describe('useRoom', () => {
         return {
           id: `c-${data.producerId}`,
           producerId: data.producerId,
-          peerId: 'p2',
+          peerId: data.producerId === 'scr-1' ? 'p1' : 'p2',
           kind: 'video',
           source: 'screen',
           rtpParameters: {},
@@ -2245,21 +2286,21 @@ describe('useRoom', () => {
     sig.opts.onNotification('producerClosed', { producerId: 'scr-2' })
     sig.opts.onNotification('newProducer', { peerId: 'p2', producerId: 'scr-2b', kind: 'video', source: 'screen' })
     await hook.flush(5)
-    assert.equal(hook.current.remotePeers[0].screenProducerId, 'scr-2b')
+    assert.equal(hook.current.remotePeers[1].screenProducerId, 'scr-2b')
 
     resolveStaleConsume()
     await watchP
     await hook.flush()
 
     assert.equal(createdConsumers[0].closed, true)
-    assert.equal(hook.current.remotePeers[0].screenProducerId, 'scr-2b')
-    assert.equal(hook.current.remotePeers[0].tracks['screen:video'], null)
+    assert.equal(hook.current.remotePeers[1].screenProducerId, 'scr-2b')
+    assert.equal(hook.current.remotePeers[1].tracks['screen:video'], null)
     assert.equal(hook.current.watchedScreens.has('p2'), false)
 
     await hook.current.watchScreen('p2')
     await hook.flush()
     assert.equal(hook.current.watchedScreens.has('p2'), true)
-    assert.equal(hook.current.remotePeers[0].tracks['screen:video'], createdConsumers[1].track)
+    assert.equal(hook.current.remotePeers[1].tracks['screen:video'], createdConsumers[1].track)
   })
 
   it('ignores toggleScreenShare during reconnecting when screenEnabled is false (M7 #3)', async (t) => {
@@ -2300,11 +2341,18 @@ describe('useRoom', () => {
           resumed: false,
           iceServers: [],
           rtpCapabilities: { codecs: [] },
-          peers: [{
-            id: 'p2',
-            displayName: 'Bob',
-            producers: [{ producerId: 'scr-2', kind: 'video', source: 'screen', paused: false }],
-          }],
+          peers: [
+            {
+              id: 'p1',
+              displayName: 'Eve',
+              producers: [{ producerId: 'scr-1', kind: 'video', source: 'screen', paused: false }],
+            },
+            {
+              id: 'p2',
+              displayName: 'Bob',
+              producers: [{ producerId: 'scr-2', kind: 'video', source: 'screen', paused: false }],
+            },
+          ],
         }
       }
       if (method === 'createWebRtcTransport') {
@@ -2319,7 +2367,7 @@ describe('useRoom', () => {
         return {
           id: `c-${data.producerId}`,
           producerId: data.producerId,
-          peerId: 'p2',
+          peerId: data.producerId === 'scr-1' ? 'p1' : 'p2',
           kind: 'video',
           source: 'screen',
           rtpParameters: {},
@@ -2348,15 +2396,15 @@ describe('useRoom', () => {
     await hook.flush()
     assert.equal(hook.current.watchedScreens.has('p2'), true)
     assert.equal(createdConsumers.length, 1)
-    assert.equal(hook.current.remotePeers[0].tracks['screen:video'], createdConsumers[0].track)
+    assert.equal(hook.current.remotePeers[1].tracks['screen:video'], createdConsumers[0].track)
 
     rejectStaleConsume(new Error('Producer not found'))
     await watch1P
     await hook.flush()
 
     assert.equal(hook.current.watchedScreens.has('p2'), true)
-    assert.equal(hook.current.remotePeers[0].screenProducerId, 'scr-2b')
-    assert.equal(hook.current.remotePeers[0].tracks['screen:video'], createdConsumers[0].track)
+    assert.equal(hook.current.remotePeers[1].screenProducerId, 'scr-2b')
+    assert.equal(hook.current.remotePeers[1].tracks['screen:video'], createdConsumers[0].track)
   })
 
   it('purges departed peer non-screen producers from pendingProducerIds before device.load() resolves (Probe 1.6-peerClosed)', async (t) => {
@@ -2763,11 +2811,18 @@ describe('useRoom', () => {
           transports: joinCount > 1 ? [{ id: 'tr-recv' }] : undefined,
           iceServers: [],
           rtpCapabilities: { codecs: [] },
-          peers: [{
-            id: 'p2',
-            displayName: 'Bob',
-            producers: [{ producerId: 'scr-2', kind: 'video', source: 'screen', paused: false }],
-          }],
+          peers: [
+            {
+              id: 'p1',
+              displayName: 'Eve',
+              producers: [{ producerId: 'scr-1', kind: 'video', source: 'screen', paused: false }],
+            },
+            {
+              id: 'p2',
+              displayName: 'Bob',
+              producers: [{ producerId: 'scr-2', kind: 'video', source: 'screen', paused: false }],
+            },
+          ],
         }
       }
       if (method === 'createWebRtcTransport') {
@@ -2777,17 +2832,17 @@ describe('useRoom', () => {
         return {
           id: `c-${data.producerId}`,
           producerId: data.producerId,
-          peerId: 'p2',
+          peerId: data.producerId === 'scr-1' ? 'p1' : 'p2',
           kind: 'video',
           source: 'screen',
           rtpParameters: {},
           producerPaused: false,
         }
       }
-      if (method === 'resumeConsumer') {
+      if (method === 'resumeConsumer' && data.consumerId === 'c-scr-2') {
         serverConsumerPaused = false
       }
-      if (method === 'pauseConsumer') {
+      if (method === 'pauseConsumer' && data.consumerId === 'c-scr-2') {
         serverConsumerPaused = true
       }
       return {}
@@ -2799,7 +2854,7 @@ describe('useRoom', () => {
     await hook.flush()
 
     const sig = testEnv.signalingInstances[0]
-    // 1. watchScreen во время reconnecting, когда consumer ещё не создан
+    // 1. watchScreen во время reconnecting, когда consumer для второго экрана (p2) ещё не создан
     sig.status = 'reconnecting'
     sig.opts.onStatusChange('reconnecting')
     await hook.flush()
@@ -2818,7 +2873,7 @@ describe('useRoom', () => {
     assert.equal(hook.current.watchedScreens.has('p2'), true)
     assert.equal(createdConsumers.length, 1)
     assert.equal(serverConsumerPaused, false)
-    assert.ok(hook.current.remotePeers[0].tracks['screen:video'])
+    assert.ok(hook.current.remotePeers[1].tracks['screen:video'])
 
     // 2. unwatchScreen (пауза), затем уход в reconnecting и повторный watchScreen -> resume после реконнекта
     await hook.current.unwatchScreen('p2')
@@ -2842,7 +2897,7 @@ describe('useRoom', () => {
     assert.equal(hook.current.watchedScreens.has('p2'), true)
     assert.equal(createdConsumers[0].paused, false)
     assert.equal(serverConsumerPaused, false)
-    assert.ok(hook.current.remotePeers[0].tracks['screen:video'])
+    assert.ok(hook.current.remotePeers[1].tracks['screen:video'])
   })
 
   it('keeps previous selectedDevices when changeAudioDevice or changeVideoDevice getUserMedia fails', async (t) => {
