@@ -227,3 +227,19 @@ export const ChevronDownIcon = ({ className, size }) => (
     <polyline points="6 9 12 15 18 9" />
   </Icon>
 )
+
+export const PauseIcon = ({ className, size }) => (
+  <Icon className={className} size={size}>
+    <rect x="6" y="4" width="4" height="16" rx="1" />
+    <rect x="14" y="4" width="4" height="16" rx="1" />
+  </Icon>
+)
+
+export const TrashIcon = ({ className, size }) => (
+  <Icon className={className} size={size}>
+    <polyline points="3 6 5 6 21 6" />
+    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+    <line x1="10" x2="10" y1="11" y2="17" />
+    <line x1="14" x2="14" y1="11" y2="17" />
+  </Icon>
+)

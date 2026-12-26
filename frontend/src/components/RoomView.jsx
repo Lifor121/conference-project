@@ -556,6 +556,7 @@ export default function RoomView({ session, onLeave }) {
     chatClosed = false,
     myPeerId = '',
     sendChatMessage = async () => {},
+    deleteChatMessage = async () => {},
     setChatOpen: syncRoomChatOpen = () => {},
     markChatRead = () => {},
   } = useRoom({ session })
@@ -950,6 +951,7 @@ export default function RoomView({ session, onLeave }) {
             error={chatError}
             disabled={phase === 'connecting' || phase === 'error' || chatClosed}
             onSendMessage={sendChatMessage}
+            onDeleteMessage={deleteChatMessage}
             onClose={handleCloseChat}
           />
         )}

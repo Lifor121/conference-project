@@ -50,6 +50,12 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  deleteRoomMessage: (roomId, messageId, peerId) =>
+    request(
+      `/api/rooms/${encodeURIComponent(roomId)}/messages/${encodeURIComponent(messageId)}?peer_id=${encodeURIComponent(peerId)}`,
+      { method: 'DELETE' },
+    ),
+
   getRoomFileUrl: (roomId, fileId) =>
     `/api/rooms/${encodeURIComponent(roomId)}/files/${encodeURIComponent(fileId)}`,
 }

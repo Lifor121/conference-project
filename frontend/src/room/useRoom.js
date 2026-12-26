@@ -129,16 +129,22 @@ export function useRoom({ session }) {
   const chatOpenRef = useRef(false)
   const chatClosedRef = useRef(false)
   const chatMessageIdsRef = useRef(new Set())
+  const deletedChatMessageIdsRef = useRef(new Set())
+  const unreadChatMessageIdsRef = useRef(new Set())
   const chatSyncTokenRef = useRef(0)
 
   const setChatOpen = useCallback((open) => {
     const next = Boolean(open)
     chatOpenRef.current = next
     setChatOpenState(next)
-    if (next) setChatUnreadCount(0)
+    if (next) {
+      unreadChatMessageIdsRef.current.clear()
+      setChatUnreadCount(0)
+    }
   }, [])
 
   const markChatRead = useCallback(() => {
+    unreadChatMessageIdsRef.current.clear()
     setChatUnreadCount(0)
   }, [])
 
@@ -148,10 +154,13 @@ export function useRoom({ session }) {
       const messages = await api.getRoomMessages(roomId)
       if (token !== chatSyncTokenRef.current) return
       if (Array.isArray(messages)) {
-        for (const msg of messages) {
-          if (msg?.id) chatMessageIdsRef.current.add(msg.id)
+        const filtered = messages.filter(
+          (msg) => msg?.id && !deletedChatMessageIdsRef.current.has(msg.id),
+        )
+        for (const msg of filtered) {
+          chatMessageIdsRef.current.add(msg.id)
         }
-        setChatMessages((prev) => mergeChatMessages(prev, messages))
+        setChatMessages((prev) => mergeChatMessages(prev, filtered))
       }
       setChatError(null)
     } catch (err) {
@@ -187,7 +196,7 @@ export function useRoom({ session }) {
         text: trimmedText,
         file_ids: fileIds,
       })
-      if (created?.id) {
+      if (created?.id && !deletedChatMessageIdsRef.current.has(created.id)) {
         chatMessageIdsRef.current.add(created.id)
         setChatMessages((prev) => mergeChatMessages(prev, [created]))
       }
@@ -199,6 +208,29 @@ export function useRoom({ session }) {
       setChatSending(false)
     }
   }, [session.roomId, session.displayName, myPeerId])
+
+  const deleteChatMessage = useCallback(async (messageId) => {
+    if (!messageId) return false
+    if (chatClosedRef.current || phaseRef.current === 'error') {
+      const err = new Error('Встреча уже закрыта')
+      setChatError(err.message)
+      throw err
+    }
+    setChatError(null)
+    try {
+      await api.deleteRoomMessage(session.roomId, messageId, myPeerId)
+      deletedChatMessageIdsRef.current.add(messageId)
+      chatMessageIdsRef.current.add(messageId)
+      if (unreadChatMessageIdsRef.current.delete(messageId)) {
+        setChatUnreadCount(unreadChatMessageIdsRef.current.size)
+      }
+      setChatMessages((prev) => prev.filter((msg) => msg.id !== messageId))
+      return true
+    } catch (err) {
+      setChatError(err?.message || 'Не удалось удалить сообщение')
+      throw err
+    }
+  }, [session.roomId, myPeerId])
 
   const [audioEnabled, setAudioEnabledState] = useState(() => Boolean(initialAudioTrack))
   const [videoEnabled, setVideoEnabledState] = useState(() => Boolean(initialVideoTrack))
@@ -1236,6 +1268,8 @@ export function useRoom({ session }) {
     const refs = r.current
     const peerId = myPeerId
     chatMessageIdsRef.current = new Set()
+    deletedChatMessageIdsRef.current = new Set()
+    unreadChatMessageIdsRef.current = new Set()
     chatSyncTokenRef.current += 1
     chatClosedRef.current = false
     setChatMessages([])
@@ -1679,13 +1713,24 @@ export function useRoom({ session }) {
           scheduleFullRecovery('сервер не получает наше медиа')
           break
         case 'chatMessage':
-          if (data?.id) {
+          if (data?.id && !deletedChatMessageIdsRef.current.has(data.id)) {
             const isNew = !chatMessageIdsRef.current.has(data.id)
             chatMessageIdsRef.current.add(data.id)
             setChatMessages((prev) => mergeChatMessages(prev, [data]))
             if (isNew && !chatOpenRef.current && data.peer_id !== peerId) {
-              setChatUnreadCount((c) => c + 1)
+              unreadChatMessageIdsRef.current.add(data.id)
+              setChatUnreadCount(unreadChatMessageIdsRef.current.size)
             }
+          }
+          break
+        case 'chatMessageDeleted':
+          if (data?.messageId) {
+            deletedChatMessageIdsRef.current.add(data.messageId)
+            chatMessageIdsRef.current.add(data.messageId)
+            if (unreadChatMessageIdsRef.current.delete(data.messageId)) {
+              setChatUnreadCount(unreadChatMessageIdsRef.current.size)
+            }
+            setChatMessages((prev) => prev.filter((msg) => msg.id !== data.messageId))
           }
           break
         case 'roomClosed':
@@ -2339,5 +2384,6 @@ export function useRoom({ session }) {
     setChatOpen,
     markChatRead,
     sendChatMessage,
+    deleteChatMessage,
   }
 }

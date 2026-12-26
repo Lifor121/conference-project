@@ -5,11 +5,18 @@ import {
   ChevronLeftIcon,
   ChevronRightIcon,
   CloseIcon,
+  CopyIcon,
   DownloadIcon,
   FileIcon,
   MaximizeIcon,
+  MinimizeIcon,
   PaperclipIcon,
+  PauseIcon,
+  PlayIcon,
   SendIcon,
+  TrashIcon,
+  VolumeIcon,
+  VolumeOffIcon,
 } from './icons.jsx'
 
 const DEFAULT_MAX_FILES = 5
@@ -18,6 +25,13 @@ const MAX_TEXT_LENGTH = 4000
 const GROUP_WINDOW_MS = 3 * 60 * 1000
 const SCROLL_BOTTOM_THRESHOLD_PX = 120
 const AUTO_SCROLL_THRESHOLD_PX = 64
+
+const CHAT_WIDTH_KEY = 'pettyconf:chatWidth'
+const DEFAULT_CHAT_WIDTH = 360
+const MIN_CHAT_WIDTH = 300
+const MAX_CHAT_WIDTH = 640
+const MAX_CHAT_VIEWPORT_RATIO = 0.55
+const CHAT_WIDTH_STEP = 24
 
 const RASTER_IMAGE_TYPES = new Set([
   'image/png',
@@ -42,6 +56,46 @@ const PREVIEW_AUDIO_TYPES = new Set([
 
 const URL_RE = /https?:\/\/[^\s<>()]+/gi
 
+function getViewportWidth() {
+  if (typeof window !== 'undefined' && Number.isFinite(window.innerWidth) && window.innerWidth > 0) {
+    return window.innerWidth
+  }
+  return 1440
+}
+
+function getMaxChatWidth(viewportWidth = getViewportWidth()) {
+  const byRatio = Math.floor(viewportWidth * MAX_CHAT_VIEWPORT_RATIO)
+  return Math.max(MIN_CHAT_WIDTH, Math.min(MAX_CHAT_WIDTH, byRatio))
+}
+
+function clampChatWidth(width, viewportWidth = getViewportWidth()) {
+  const numeric = Number(width)
+  if (!Number.isFinite(numeric)) return DEFAULT_CHAT_WIDTH
+  const maxWidth = getMaxChatWidth(viewportWidth)
+  return Math.round(Math.max(MIN_CHAT_WIDTH, Math.min(maxWidth, numeric)))
+}
+
+function readSavedChatWidth() {
+  let saved = null
+  try {
+    saved = typeof localStorage !== 'undefined' ? localStorage.getItem(CHAT_WIDTH_KEY) : null
+  } catch {
+    saved = null
+  }
+  if (saved == null || saved === '') return clampChatWidth(DEFAULT_CHAT_WIDTH)
+  return clampChatWidth(Number(saved))
+}
+
+function persistChatWidth(width) {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(CHAT_WIDTH_KEY, String(width))
+    }
+  } catch {
+    // приватный режим без доступа к localStorage
+  }
+}
+
 function normalizeMime(contentType) {
   return String(contentType || '').split(';')[0].trim().toLowerCase()
 }
@@ -60,6 +114,15 @@ function getFileExtension(filename) {
   if (dotIdx <= 0 || dotIdx === name.length - 1) return ''
   const ext = name.slice(dotIdx + 1).toUpperCase()
   return ext.length <= 5 ? ext : ext.slice(0, 4)
+}
+
+function formatMediaTime(seconds) {
+  const value = Number(seconds)
+  if (!Number.isFinite(value) || value < 0) return '0:00'
+  const total = Math.floor(value)
+  const mins = Math.floor(total / 60)
+  const secs = String(total % 60).padStart(2, '0')
+  return `${mins}:${secs}`
 }
 
 function safeCreateObjectUrl(file) {
@@ -172,6 +235,236 @@ function isGroupedMessage(prevMsg, currMsg) {
   return currTime - prevTime >= 0 && currTime - prevTime <= GROUP_WINDOW_MS
 }
 
+function ChatVideoPlayer({
+  attachment,
+  isLightbox = false,
+  autoPlay = false,
+  initialTime = 0,
+  initialVolume = 1,
+  initialMuted = false,
+  onOpenFullscreen,
+  onCloseFullscreen,
+  onContextMenu,
+}) {
+  const videoRef = useRef(null)
+  const seekAppliedRef = useRef(false)
+  const lastVolumeRef = useRef(initialVolume > 0 ? initialVolume : 1)
+  const [playing, setPlaying] = useState(Boolean(autoPlay))
+  const [muted, setMuted] = useState(Boolean(initialMuted))
+  const [volume, setVolume] = useState(
+    Number.isFinite(Number(initialVolume)) ? Math.max(0, Math.min(1, Number(initialVolume))) : 1,
+  )
+  const [currentTime, setCurrentTime] = useState(Number(initialTime) || 0)
+  const [duration, setDuration] = useState(0)
+
+  useEffect(() => {
+    const el = videoRef.current
+    if (!el) return
+    el.volume = volume
+    el.muted = muted
+  }, [volume, muted])
+
+  useEffect(() => {
+    if (!autoPlay) return
+    const el = videoRef.current
+    if (!el) return
+    const p = el.play?.()
+    if (p && typeof p.catch === 'function') p.catch(() => {})
+  }, [autoPlay])
+
+  const togglePlay = useCallback(() => {
+    const el = videoRef.current
+    if (!el) return
+    if (el.paused) {
+      const p = el.play?.()
+      if (p && typeof p.catch === 'function') p.catch(() => {})
+    } else {
+      el.pause?.()
+    }
+  }, [])
+
+  const toggleMute = useCallback(() => {
+    const el = videoRef.current
+    const isEffectivelyMuted = muted || volume === 0
+    if (isEffectivelyMuted) {
+      const nextVolume = lastVolumeRef.current > 0 ? lastVolumeRef.current : 1
+      if (el) {
+        el.muted = false
+        el.volume = nextVolume
+      }
+      setMuted(false)
+      setVolume(nextVolume)
+    } else {
+      lastVolumeRef.current = volume
+      if (el) el.muted = true
+      setMuted(true)
+    }
+  }, [muted, volume])
+
+  const handleVolumeChange = useCallback((e) => {
+    const raw = Number(e.target?.value)
+    const nextVolume = Number.isFinite(raw) ? Math.max(0, Math.min(1, raw)) : 0
+    const nextMuted = nextVolume === 0
+    if (nextVolume > 0) {
+      lastVolumeRef.current = nextVolume
+    }
+    const el = videoRef.current
+    if (el) {
+      el.volume = nextVolume
+      el.muted = nextMuted
+    }
+    setVolume(nextVolume)
+    setMuted(nextMuted)
+  }, [])
+
+  const handleSeek = useCallback((e) => {
+    const el = videoRef.current
+    const nextTime = Number(e.target?.value) || 0
+    if (el) el.currentTime = nextTime
+    setCurrentTime(nextTime)
+  }, [])
+
+  const handleScreenAction = useCallback((e) => {
+    e?.stopPropagation?.()
+    if (isLightbox) {
+      onCloseFullscreen?.()
+      return
+    }
+    const el = videoRef.current
+    const savedTime = Number(el?.currentTime ?? currentTime) || 0
+    const savedVolume = Number(el?.volume ?? volume)
+    const savedMuted = Boolean(el?.muted ?? muted)
+    el?.pause?.()
+    setPlaying(false)
+    onOpenFullscreen?.({
+      time: savedTime,
+      volume: Number.isFinite(savedVolume) ? savedVolume : 1,
+      muted: savedMuted,
+    })
+  }, [isLightbox, onCloseFullscreen, currentTime, volume, muted, onOpenFullscreen])
+
+  const effectiveVolume = muted ? 0 : volume
+  const progressPercent = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0
+  const volumePercent = Math.min(100, Math.max(0, effectiveVolume * 100))
+
+  return (
+    <div
+      className={`chat-attachment-media is-video chat-video-player${isLightbox ? ' is-lightbox' : ''}`}
+      onContextMenu={onContextMenu}
+      onClick={isLightbox ? (e) => e.stopPropagation() : undefined}
+    >
+      <video
+        ref={videoRef}
+        className="chat-attachment-video"
+        src={attachment.download_url}
+        preload="metadata"
+        autoPlay={autoPlay}
+        playsInline
+        onClick={togglePlay}
+        onDoubleClick={handleScreenAction}
+        onLoadedMetadata={(e) => {
+          const target = e.currentTarget || videoRef.current
+          if (target) {
+            target.volume = volume
+            target.muted = muted
+            if (!seekAppliedRef.current && initialTime > 0) {
+              seekAppliedRef.current = true
+              target.currentTime = initialTime
+            }
+            const d = Number(target.duration) || 0
+            setDuration(d)
+          }
+        }}
+        onTimeUpdate={(e) => {
+          const t = Number(e.currentTarget?.currentTime ?? videoRef.current?.currentTime) || 0
+          setCurrentTime(t)
+        }}
+        onPlay={() => setPlaying(true)}
+        onPause={() => setPlaying(false)}
+        onEnded={() => setPlaying(false)}
+      />
+
+      {!playing && (
+        <button
+          type="button"
+          className="chat-video-play-overlay"
+          onClick={togglePlay}
+          title="Воспроизвести"
+          aria-label="Воспроизвести"
+        >
+          <PlayIcon size={isLightbox ? 24 : 20} />
+        </button>
+      )}
+
+      <div className="chat-video-controls" onClick={(e) => e.stopPropagation()}>
+        <button
+          type="button"
+          className="chat-video-ctrl-btn"
+          onClick={togglePlay}
+          title={playing ? 'Пауза' : 'Воспроизвести'}
+          aria-label={playing ? 'Пауза' : 'Воспроизвести'}
+        >
+          {playing ? <PauseIcon size={14} /> : <PlayIcon size={14} />}
+        </button>
+
+        <input
+          type="range"
+          className="chat-video-slider chat-video-seek"
+          min="0"
+          max={duration > 0 ? duration : 0}
+          step="0.1"
+          value={duration > 0 ? Math.min(currentTime, duration) : 0}
+          onChange={handleSeek}
+          disabled={duration <= 0}
+          aria-label="Перемотка видео"
+          style={{
+            background: `linear-gradient(to right, var(--accent) 0%, var(--accent) ${progressPercent}%, var(--video-slider-track, var(--border-hover)) ${progressPercent}%, var(--video-slider-track, var(--border-hover)) 100%)`,
+          }}
+        />
+
+        <span className="chat-video-time">{formatMediaTime(currentTime)}</span>
+
+        <div className="chat-video-volume">
+          <button
+            type="button"
+            className="chat-video-ctrl-btn"
+            onClick={toggleMute}
+            title={effectiveVolume === 0 ? 'Включить звук' : 'Выключить звук'}
+            aria-label={effectiveVolume === 0 ? 'Включить звук' : 'Выключить звук'}
+          >
+            {effectiveVolume === 0 ? <VolumeOffIcon size={14} /> : <VolumeIcon size={14} />}
+          </button>
+          <div className="chat-video-volume-wrap">
+            <input
+              type="range"
+              className="chat-video-slider chat-video-volume-slider"
+              min="0"
+              max="1"
+              step="0.05"
+              value={effectiveVolume}
+              onChange={handleVolumeChange}
+              aria-label="Громкость видео"
+              style={{
+                background: `linear-gradient(to right, var(--accent) 0%, var(--accent) ${volumePercent}%, var(--video-slider-track, var(--border-hover)) ${volumePercent}%, var(--video-slider-track, var(--border-hover)) 100%)`,
+              }}
+            />
+          </div>
+        </div>
+
+        <button
+          type="button"
+          className="chat-video-ctrl-btn chat-video-fullscreen-btn"
+          onClick={handleScreenAction}
+          title={isLightbox ? 'Свернуть видео' : 'Открыть видео на весь экран'}
+          aria-label={isLightbox ? 'Свернуть видео' : 'Открыть видео на весь экран'}
+        >
+          {isLightbox ? <MinimizeIcon size={15} /> : <MaximizeIcon size={14} />}
+        </button>
+      </div>
+    </div>
+  )
+}
+
 export default function ChatPanel({
   messages = [],
   myPeerId = '',
@@ -179,6 +472,7 @@ export default function ChatPanel({
   error = null,
   disabled = false,
   onSendMessage,
+  onDeleteMessage,
   onClose,
   maxFiles = DEFAULT_MAX_FILES,
   maxFileSizeBytes = DEFAULT_MAX_FILE_SIZE_BYTES,
@@ -188,15 +482,27 @@ export default function ChatPanel({
   const [validationError, setValidationError] = useState(null)
   const [isDragging, setIsDragging] = useState(false)
   const [lightboxId, setLightboxId] = useState(null)
+  const [lightboxMediaState, setLightboxMediaState] = useState({
+    time: 0,
+    volume: 1,
+    muted: false,
+  })
   const [showScrollBottom, setShowScrollBottom] = useState(false)
+  const [contextMenu, setContextMenu] = useState(null)
+  const [chatWidth, setChatWidth] = useState(() => readSavedChatWidth())
+  const [isResizing, setIsResizing] = useState(false)
 
   const listRef = useRef(null)
   const fileInputRef = useRef(null)
   const textareaRef = useRef(null)
+  const contextMenuRef = useRef(null)
   const fileSeqRef = useRef(0)
   const shouldAutoScrollRef = useRef(true)
   const stagedFilesRef = useRef([])
   stagedFilesRef.current = stagedFiles
+  const chatWidthRef = useRef(chatWidth)
+  chatWidthRef.current = chatWidth
+  const resizeStateRef = useRef(null)
 
   const lightboxItems = useMemo(() => {
     const items = []
@@ -225,12 +531,27 @@ export default function ChatPanel({
 
   const activeLightboxItem = activeLightboxIndex >= 0 ? lightboxItems[activeLightboxIndex] : null
 
+  const openLightbox = useCallback((id, mediaState = null) => {
+    setLightboxMediaState({
+      time: Number(mediaState?.time) || 0,
+      volume:
+        mediaState && Number.isFinite(Number(mediaState.volume))
+          ? Math.max(0, Math.min(1, Number(mediaState.volume)))
+          : 1,
+      muted: Boolean(mediaState?.muted),
+    })
+    setLightboxId(id)
+    setContextMenu(null)
+  }, [])
+
   const closeLightbox = useCallback(() => {
+    setLightboxMediaState({ time: 0, volume: 1, muted: false })
     setLightboxId(null)
   }, [])
 
   const showPrevLightbox = useCallback(() => {
     if (lightboxItems.length < 2) return
+    setLightboxMediaState({ time: 0, volume: 1, muted: false })
     setLightboxId((curr) => {
       const idx = lightboxItems.findIndex((item) => item.id === curr)
       if (idx < 0) return curr
@@ -241,6 +562,7 @@ export default function ChatPanel({
 
   const showNextLightbox = useCallback(() => {
     if (lightboxItems.length < 2) return
+    setLightboxMediaState({ time: 0, volume: 1, muted: false })
     setLightboxId((curr) => {
       const idx = lightboxItems.findIndex((item) => item.id === curr)
       if (idx < 0) return curr
@@ -249,11 +571,78 @@ export default function ChatPanel({
     })
   }, [lightboxItems])
 
+  const closeContextMenu = useCallback(() => {
+    setContextMenu(null)
+  }, [])
+
+  const openContextMenu = useCallback((e, { message, attachment = null, isOwn }) => {
+    e?.preventDefault?.()
+    e?.stopPropagation?.()
+    const attachments = Array.isArray(message?.attachments) ? message.attachments : []
+    const downloadAttachment = attachment || (attachments.length === 1 ? attachments[0] : null)
+    const canDownload = Boolean(downloadAttachment?.download_url)
+    const canCopy = Boolean(message?.text)
+    const canDelete = Boolean(isOwn && !disabled && onDeleteMessage && message?.id)
+    if (!canDownload && !canCopy && !canDelete) return
+
+    const menuWidth = 216
+    const menuItemCount = (canDownload ? 1 : 0) + (canCopy ? 1 : 0) + (canDelete ? 1 : 0)
+    const menuHeight = 16 + menuItemCount * 38 + (canDelete && (canDownload || canCopy) ? 10 : 0)
+    const vw = getViewportWidth()
+    const vh = typeof window !== 'undefined' && Number.isFinite(window.innerHeight)
+      ? window.innerHeight
+      : 900
+    const rawX = Number(e?.clientX) || 12
+    const rawY = Number(e?.clientY) || 12
+    const x = Math.max(10, Math.min(vw - menuWidth - 10, rawX))
+    const y = Math.max(10, Math.min(vh - menuHeight - 10, rawY))
+
+    setContextMenu({
+      x,
+      y,
+      message,
+      downloadAttachment: canDownload ? downloadAttachment : null,
+      canCopy,
+      canDelete,
+    })
+  }, [disabled, onDeleteMessage])
+
   useEffect(() => {
     if (lightboxId && activeLightboxIndex === -1) {
-      setLightboxId(null)
+      closeLightbox()
     }
-  }, [lightboxId, activeLightboxIndex])
+  }, [lightboxId, activeLightboxIndex, closeLightbox])
+
+  useEffect(() => {
+    if (!contextMenu) return undefined
+    if (typeof window?.addEventListener !== 'function') return undefined
+
+    function handlePointerDown(e) {
+      if (contextMenuRef.current && !contextMenuRef.current.contains?.(e.target)) {
+        closeContextMenu()
+      }
+    }
+    function handleKeyDown(e) {
+      if (e.key === 'Escape') {
+        e.preventDefault?.()
+        closeContextMenu()
+      }
+    }
+    function handleDismiss() {
+      closeContextMenu()
+    }
+
+    window.addEventListener('pointerdown', handlePointerDown)
+    window.addEventListener('keydown', handleKeyDown)
+    window.addEventListener('resize', handleDismiss)
+    window.addEventListener('scroll', handleDismiss, true)
+    return () => {
+      window.removeEventListener('pointerdown', handlePointerDown)
+      window.removeEventListener('keydown', handleKeyDown)
+      window.removeEventListener('resize', handleDismiss)
+      window.removeEventListener('scroll', handleDismiss, true)
+    }
+  }, [contextMenu, closeContextMenu])
 
   useEffect(() => {
     if (!activeLightboxItem) return undefined
@@ -261,13 +650,13 @@ export default function ChatPanel({
 
     function handleKeyDown(e) {
       if (e.key === 'Escape') {
-        e.preventDefault()
+        e.preventDefault?.()
         closeLightbox()
       } else if (e.key === 'ArrowLeft') {
-        e.preventDefault()
+        e.preventDefault?.()
         showPrevLightbox()
       } else if (e.key === 'ArrowRight') {
-        e.preventDefault()
+        e.preventDefault?.()
         showNextLightbox()
       }
     }
@@ -277,12 +666,106 @@ export default function ChatPanel({
   }, [activeLightboxItem, closeLightbox, showPrevLightbox, showNextLightbox])
 
   useEffect(() => {
+    if (typeof window?.addEventListener !== 'function') return undefined
+    function handleWindowResize() {
+      setChatWidth((prev) => clampChatWidth(prev, getViewportWidth()))
+    }
+    window.addEventListener('resize', handleWindowResize)
+    return () => window.removeEventListener('resize', handleWindowResize)
+  }, [])
+
+  useEffect(() => {
+    if (!isResizing) return undefined
+    if (typeof window?.addEventListener !== 'function') return undefined
+
+    const prevCursor = typeof document !== 'undefined' ? document.body?.style?.cursor : ''
+    const prevUserSelect = typeof document !== 'undefined' ? document.body?.style?.userSelect : ''
+    if (typeof document !== 'undefined' && document.body?.style) {
+      document.body.style.cursor = 'col-resize'
+      document.body.style.userSelect = 'none'
+    }
+
+    function handlePointerMove(e) {
+      const state = resizeStateRef.current
+      if (!state) return
+      const delta = state.startX - (Number(e.clientX) || 0)
+      const nextWidth = clampChatWidth(state.startWidth + delta)
+      chatWidthRef.current = nextWidth
+      setChatWidth(nextWidth)
+    }
+
+    function handlePointerUp() {
+      resizeStateRef.current = null
+      setIsResizing(false)
+      persistChatWidth(chatWidthRef.current)
+    }
+
+    window.addEventListener('pointermove', handlePointerMove)
+    window.addEventListener('pointerup', handlePointerUp)
+    window.addEventListener('pointercancel', handlePointerUp)
+    return () => {
+      window.removeEventListener('pointermove', handlePointerMove)
+      window.removeEventListener('pointerup', handlePointerUp)
+      window.removeEventListener('pointercancel', handlePointerUp)
+      if (typeof document !== 'undefined' && document.body?.style) {
+        document.body.style.cursor = prevCursor || ''
+        document.body.style.userSelect = prevUserSelect || ''
+      }
+    }
+  }, [isResizing])
+
+  useEffect(() => {
     return () => {
       for (const item of stagedFilesRef.current) {
         safeRevokeObjectUrl(item.previewUrl)
       }
     }
   }, [])
+
+  function handleResizePointerDown(e) {
+    if (e.button != null && e.button !== 0) return
+    e.preventDefault?.()
+    resizeStateRef.current = {
+      startX: Number(e.clientX) || 0,
+      startWidth: chatWidthRef.current,
+    }
+    setIsResizing(true)
+  }
+
+  function handleResizeDoubleClick() {
+    const nextWidth = clampChatWidth(DEFAULT_CHAT_WIDTH)
+    chatWidthRef.current = nextWidth
+    setChatWidth(nextWidth)
+    persistChatWidth(nextWidth)
+  }
+
+  function handleResizeKeyDown(e) {
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault?.()
+      const nextWidth = clampChatWidth(chatWidthRef.current + CHAT_WIDTH_STEP)
+      chatWidthRef.current = nextWidth
+      setChatWidth(nextWidth)
+      persistChatWidth(nextWidth)
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault?.()
+      const nextWidth = clampChatWidth(chatWidthRef.current - CHAT_WIDTH_STEP)
+      chatWidthRef.current = nextWidth
+      setChatWidth(nextWidth)
+      persistChatWidth(nextWidth)
+    } else if (e.key === 'Home') {
+      e.preventDefault?.()
+      const nextWidth = clampChatWidth(MAX_CHAT_WIDTH)
+      chatWidthRef.current = nextWidth
+      setChatWidth(nextWidth)
+      persistChatWidth(nextWidth)
+    } else if (e.key === 'End') {
+      e.preventDefault?.()
+      const nextWidth = clampChatWidth(MIN_CHAT_WIDTH)
+      chatWidthRef.current = nextWidth
+      setChatWidth(nextWidth)
+      persistChatWidth(nextWidth)
+    }
+  }
 
   const scrollToBottom = useCallback((behavior = 'auto') => {
     const el = listRef.current
@@ -463,9 +946,87 @@ export default function ChatPanel({
     }
   }
 
+  async function handleCopyContextText() {
+    const text = contextMenu?.message?.text
+    closeContextMenu()
+    if (!text) return
+    try {
+      await navigator?.clipboard?.writeText?.(text)
+    } catch {
+      // буфер обмена может быть недоступен без HTTPS/разрешения
+    }
+  }
+
+  async function handleDeleteContextMessage() {
+    const messageId = contextMenu?.message?.id
+    closeContextMenu()
+    if (!messageId || !onDeleteMessage) return
+    try {
+      await onDeleteMessage(messageId)
+    } catch {
+      // Ошибка отображается через prop error
+    }
+  }
+
   const displayedError = validationError || error
   const canSubmit = !disabled && !sending && (Boolean(draft.trim()) || stagedFiles.length > 0)
   const hasMultipleMedia = lightboxItems.length > 1
+  const maxChatWidth = getMaxChatWidth()
+
+  const contextMenuNode = contextMenu ? (
+    <div
+      ref={contextMenuRef}
+      className="chat-context-menu"
+      role="menu"
+      style={{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <div className="menu-actions">
+        {contextMenu.downloadAttachment && (
+          <a
+            className="menu-item-btn"
+            role="menuitem"
+            href={contextMenu.downloadAttachment.download_url}
+            download={contextMenu.downloadAttachment.filename}
+            onClick={closeContextMenu}
+          >
+            <DownloadIcon size={16} />
+            <span>Скачать</span>
+          </a>
+        )}
+        {contextMenu.canCopy && (
+          <button
+            type="button"
+            className="menu-item-btn"
+            role="menuitem"
+            onClick={handleCopyContextText}
+          >
+            <CopyIcon size={16} />
+            <span>Копировать текст</span>
+          </button>
+        )}
+      </div>
+
+      {contextMenu.canDelete && (
+        <>
+          {(contextMenu.downloadAttachment || contextMenu.canCopy) && (
+            <div className="menu-divider" />
+          )}
+          <div className="menu-actions">
+            <button
+              type="button"
+              className="menu-item-btn danger-text"
+              role="menuitem"
+              onClick={handleDeleteContextMessage}
+            >
+              <TrashIcon size={16} />
+              <span>Удалить сообщение</span>
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  ) : null
 
   const lightboxNode = activeLightboxItem ? (
     <div
@@ -527,13 +1088,19 @@ export default function ChatPanel({
         )}
 
         {activeLightboxItem.kind === 'video' ? (
-          <video
-            className="chat-lightbox-media"
-            src={activeLightboxItem.url}
-            controls
+          <ChatVideoPlayer
+            key={activeLightboxItem.id}
+            attachment={{
+              id: activeLightboxItem.id,
+              filename: activeLightboxItem.filename,
+              download_url: activeLightboxItem.url,
+            }}
+            isLightbox
             autoPlay
-            playsInline
-            onClick={(e) => e.stopPropagation()}
+            initialTime={lightboxMediaState.time}
+            initialVolume={lightboxMediaState.volume}
+            initialMuted={lightboxMediaState.muted}
+            onCloseFullscreen={closeLightbox}
           />
         ) : (
           <img
@@ -565,12 +1132,28 @@ export default function ChatPanel({
   return (
     <>
       <aside
-        className={`chat-drawer${isDragging ? ' is-dragging' : ''}`}
+        className={`chat-drawer${isDragging ? ' is-dragging' : ''}${isResizing ? ' is-resizing' : ''}`}
+        style={{ '--chat-width': `${chatWidth}px` }}
         aria-label="Чат комнаты"
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
       >
+        <div
+          className="chat-resize-handle"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Изменить ширину чата"
+          aria-valuemin={MIN_CHAT_WIDTH}
+          aria-valuemax={maxChatWidth}
+          aria-valuenow={chatWidth}
+          tabIndex={0}
+          title="Потяните, чтобы изменить ширину (двойной клик — сброс)"
+          onPointerDown={handleResizePointerDown}
+          onDoubleClick={handleResizeDoubleClick}
+          onKeyDown={handleResizeKeyDown}
+        />
+
         <header className="chat-drawer-header">
           <div className="chat-drawer-title">
             <ChatIcon size={17} className="chat-header-icon" />
@@ -622,6 +1205,7 @@ export default function ChatPanel({
                   <article
                     key={msg.id}
                     className={`chat-message${isOwn ? ' is-own' : ''}${grouped ? ' is-grouped' : ''}`}
+                    onContextMenu={(e) => openContextMenu(e, { message: msg, isOwn })}
                   >
                     {!grouped && (
                       <div className="chat-message-meta">
@@ -645,11 +1229,17 @@ export default function ChatPanel({
 
                           if (previewKind === 'image' && att.download_url) {
                             return (
-                              <div key={att.id} className="chat-attachment-media">
+                              <div
+                                key={att.id}
+                                className="chat-attachment-media"
+                                onContextMenu={(e) =>
+                                  openContextMenu(e, { message: msg, attachment: att, isOwn })
+                                }
+                              >
                                 <button
                                   type="button"
                                   className="chat-attachment-preview-btn"
-                                  onClick={() => setLightboxId(att.id)}
+                                  onClick={() => openLightbox(att.id)}
                                   title={`Открыть ${att.filename}`}
                                   aria-label={`Открыть ${att.filename} на весь экран`}
                                 >
@@ -660,67 +1250,32 @@ export default function ChatPanel({
                                     loading="lazy"
                                   />
                                 </button>
-                                <div className="chat-media-actions">
-                                  <button
-                                    type="button"
-                                    className="chat-media-action-btn"
-                                    onClick={() => setLightboxId(att.id)}
-                                    title={`Развернуть ${att.filename}`}
-                                    aria-label={`Развернуть ${att.filename}`}
-                                  >
-                                    <MaximizeIcon size={14} />
-                                  </button>
-                                  <a
-                                    className="chat-media-action-btn"
-                                    href={att.download_url}
-                                    download={att.filename}
-                                    title={`Скачать ${att.filename}`}
-                                    aria-label={`Скачать ${att.filename}`}
-                                  >
-                                    <DownloadIcon size={14} />
-                                  </a>
-                                </div>
                               </div>
                             )
                           }
 
                           if (previewKind === 'video' && att.download_url) {
                             return (
-                              <div key={att.id} className="chat-attachment-media is-video">
-                                <video
-                                  className="chat-attachment-video"
-                                  src={att.download_url}
-                                  controls
-                                  preload="metadata"
-                                  playsInline
-                                />
-                                <div className="chat-media-actions">
-                                  <button
-                                    type="button"
-                                    className="chat-media-action-btn"
-                                    onClick={() => setLightboxId(att.id)}
-                                    title={`Развернуть ${att.filename}`}
-                                    aria-label={`Развернуть ${att.filename}`}
-                                  >
-                                    <MaximizeIcon size={14} />
-                                  </button>
-                                  <a
-                                    className="chat-media-action-btn"
-                                    href={att.download_url}
-                                    download={att.filename}
-                                    title={`Скачать ${att.filename}`}
-                                    aria-label={`Скачать ${att.filename}`}
-                                  >
-                                    <DownloadIcon size={14} />
-                                  </a>
-                                </div>
-                              </div>
+                              <ChatVideoPlayer
+                                key={att.id}
+                                attachment={att}
+                                onOpenFullscreen={(mediaState) => openLightbox(att.id, mediaState)}
+                                onContextMenu={(e) =>
+                                  openContextMenu(e, { message: msg, attachment: att, isOwn })
+                                }
+                              />
                             )
                           }
 
                           if (previewKind === 'audio' && att.download_url) {
                             return (
-                              <div key={att.id} className="chat-attachment-audio-card">
+                              <div
+                                key={att.id}
+                                className="chat-attachment-audio-card"
+                                onContextMenu={(e) =>
+                                  openContextMenu(e, { message: msg, attachment: att, isOwn })
+                                }
+                              >
                                 <div className="chat-attachment-audio-top">
                                   <div className="chat-attachment-info">
                                     <span className="chat-attachment-name">{att.filename}</span>
@@ -755,6 +1310,9 @@ export default function ChatPanel({
                               href={att.download_url}
                               download={att.filename}
                               title={`Скачать ${att.filename}`}
+                              onContextMenu={(e) =>
+                                openContextMenu(e, { message: msg, attachment: att, isOwn })
+                              }
                             >
                               {extBadge ? (
                                 <span className="chat-file-ext-badge">{extBadge}</span>
@@ -890,6 +1448,7 @@ export default function ChatPanel({
           </div>
         </form>
       </aside>
+      {contextMenuNode}
       {lightboxNode}
     </>
   )
