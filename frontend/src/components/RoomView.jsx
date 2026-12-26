@@ -48,6 +48,85 @@ import {
   ZoomOutIcon,
 } from './icons.jsx'
 
+function parseAspectRatio(aspectRatio) {
+  if (aspectRatio && typeof aspectRatio === 'string' && aspectRatio.includes('/')) {
+    const [w, h] = aspectRatio.split('/').map(Number)
+    if (w > 0 && h > 0) return w / h
+  }
+  return 16 / 9
+}
+
+function fitArea(availW, availH, ratio) {
+  if (availW <= 0 || availH <= 0) return 0
+  let width = availW
+  let height = width / ratio
+  if (height > availH) {
+    height = availH
+    width = height * ratio
+  }
+  return width * height
+}
+
+function SpotlightLayout({ focusedAspectRatio, hasFilmstrip, filmstrip, renderFocused }) {
+  const layoutRef = useRef(null)
+  const [bounds, setBounds] = useState({ width: 0, height: 0 })
+
+  useEffect(() => {
+    const el = layoutRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return undefined
+    const update = () => {
+      const rect = el.getBoundingClientRect()
+      setBounds({ width: rect.width, height: rect.height })
+    }
+    update()
+    const ro = new ResizeObserver(update)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+
+  const { useSide, layoutStyle } = useMemo(() => {
+    const { width, height } = bounds
+    const ratio = parseAspectRatio(focusedAspectRatio)
+    if (!hasFilmstrip || !width || !height) {
+      return { useSide: false, layoutStyle: undefined }
+    }
+    const gap = 10
+    if (width < 720) {
+      const mobileTopH = Math.round(Math.max(72, Math.min(96, height * 0.12)))
+      return {
+        useSide: false,
+        layoutStyle: { '--strip-height': `${mobileTopH}px` },
+      }
+    }
+
+    const sideW = Math.round(Math.max(196, Math.min(280, width * 0.21)))
+    const topH = Math.round(Math.max(96, Math.min(148, height * 0.17)))
+    const areaSide = fitArea(width - sideW - gap, height, ratio)
+    const areaTop = fitArea(width, height - topH - gap, ratio)
+    const pickSide = areaSide > areaTop
+
+    return {
+      useSide: pickSide,
+      layoutStyle: pickSide
+        ? { '--strip-width': `${sideW}px` }
+        : { '--strip-height': `${topH}px` },
+    }
+  }, [bounds, focusedAspectRatio, hasFilmstrip])
+
+  return (
+    <div
+      ref={layoutRef}
+      className={`spotlight-layout ${useSide ? 'is-side' : 'is-top'}`}
+      style={layoutStyle}
+    >
+      <div className="spotlight-filmstrip">{filmstrip}</div>
+      <SpotlightStage aspectRatio={focusedAspectRatio}>
+        {renderFocused}
+      </SpotlightStage>
+    </div>
+  )
+}
+
 function SpotlightStage({ children, aspectRatio }) {
   const stageRef = useRef(null)
   const [stageBounds, setStageBounds] = useState({ width: 0, height: 0 })
@@ -70,11 +149,7 @@ function SpotlightStage({ children, aspectRatio }) {
     const maxW = Math.max(100, stageBounds.width)
     const maxH = Math.max(100, stageBounds.height)
 
-    let ratio = 16 / 9
-    if (aspectRatio && typeof aspectRatio === 'string' && aspectRatio.includes('/')) {
-      const [w, h] = aspectRatio.split('/').map(Number)
-      if (w > 0 && h > 0) ratio = w / h
-    }
+    const ratio = parseAspectRatio(aspectRatio)
 
     let width = maxW
     let height = width / ratio
@@ -1120,22 +1195,20 @@ export default function RoomView({ session, onLeave }) {
         <div className="room-stage-column">
           <section className={`room-video-stage${activeFocusedId ? ' is-spotlight' : ''}`}>
             {activeFocusedId ? (
-              <div className="spotlight-layout">
-                <div className="spotlight-filmstrip">
-                  {tileIds
-                    .filter((id) => id !== activeFocusedId)
-                    .map((id) => renderTile(id, { isThumbnail: true, isFocused: false }))}
-                </div>
-                <SpotlightStage aspectRatio={focusedAspectRatio}>
-                  {(fittedStyle) =>
-                    renderTile(activeFocusedId, {
-                      isThumbnail: false,
-                      isFocused: true,
-                      fittedStyle,
-                    })
-                  }
-                </SpotlightStage>
-              </div>
+              <SpotlightLayout
+                focusedAspectRatio={focusedAspectRatio}
+                hasFilmstrip={tileIds.length > 1}
+                filmstrip={tileIds
+                  .filter((id) => id !== activeFocusedId)
+                  .map((id) => renderTile(id, { isThumbnail: true, isFocused: false }))}
+                renderFocused={(fittedStyle) =>
+                  renderTile(activeFocusedId, {
+                    isThumbnail: false,
+                    isFocused: true,
+                    fittedStyle,
+                  })
+                }
+              />
             ) : (
               <div className="video-grid" data-count={totalTiles}>
                 {tileIds.map((id) => renderTile(id, { isThumbnail: false, isFocused: false }))}

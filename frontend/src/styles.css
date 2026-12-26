@@ -1073,15 +1073,14 @@ label {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
   overflow: hidden;
 }
 
 .spotlight-filmstrip {
   display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 8px;
+  gap: 10px;
   overflow-x: auto;
   overflow-y: hidden;
   padding: 2px 4px;
@@ -1108,34 +1107,59 @@ label {
 }
 
 .video-tile.is-thumbnail {
-  height: 76px;
+  height: var(--strip-height, clamp(96px, 15vh, 148px));
   width: auto;
   aspect-ratio: 16 / 9;
   flex-shrink: 0;
   border-radius: var(--radius-md);
 }
 
-@container (min-width: 860px) and (min-aspect-ratio: 13/10) {
-  .spotlight-layout {
-    flex-direction: row-reverse;
-    align-items: stretch;
-  }
+.spotlight-layout.is-top {
+  flex-direction: column;
+}
 
-  .spotlight-filmstrip {
-    flex-direction: column;
-    justify-content: flex-start;
-    width: 168px;
-    height: 100%;
-    overflow-x: hidden;
-    overflow-y: auto;
-    padding: 2px;
-  }
+.spotlight-layout.is-top .spotlight-filmstrip {
+  flex-direction: row;
+  overflow-x: auto;
+  overflow-y: hidden;
+  align-items: center;
+}
 
-  .video-tile.is-thumbnail {
-    width: 100%;
-    height: auto;
-    aspect-ratio: 16 / 9;
-  }
+.spotlight-layout.is-top .spotlight-filmstrip > :first-child {
+  margin-left: auto;
+}
+
+.spotlight-layout.is-top .spotlight-filmstrip > :last-child {
+  margin-right: auto;
+}
+
+.spotlight-layout.is-side {
+  flex-direction: row-reverse;
+  align-items: stretch;
+}
+
+.spotlight-layout.is-side .spotlight-filmstrip {
+  flex-direction: column;
+  width: var(--strip-width, clamp(196px, 21vw, 280px));
+  height: 100%;
+  overflow-x: hidden;
+  overflow-y: auto;
+  align-items: stretch;
+  padding: 2px;
+}
+
+.spotlight-layout.is-side .spotlight-filmstrip > :first-child {
+  margin-top: auto;
+}
+
+.spotlight-layout.is-side .spotlight-filmstrip > :last-child {
+  margin-bottom: auto;
+}
+
+.spotlight-layout.is-side .video-tile.is-thumbnail {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
 }
 
 .video-tile.is-thumbnail:hover {
@@ -3461,13 +3485,13 @@ label {
   }
 
   .spotlight-filmstrip {
-    justify-content: flex-start;
     padding: 0 2px 4px;
-    gap: 6px;
+    gap: 8px;
   }
 
+  .spotlight-layout.is-top .video-tile.is-thumbnail,
   .video-tile.is-thumbnail {
-    height: 58px;
+    height: var(--strip-height, 76px);
     border-radius: var(--radius-sm);
   }
 
