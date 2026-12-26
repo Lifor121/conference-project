@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  ChatIcon,
   ChevronDownIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -1156,7 +1155,6 @@ export default function ChatPanel({
 
         <header className="chat-drawer-header">
           <div className="chat-drawer-title">
-            <ChatIcon size={17} className="chat-header-icon" />
             <h2>Чат</h2>
             {messages.length > 0 && (
               <span className="chat-header-count" aria-label={`Всего сообщений: ${messages.length}`}>
@@ -1185,9 +1183,6 @@ export default function ChatPanel({
           >
             {messages.length === 0 ? (
               <div className="chat-empty-state">
-                <div className="chat-empty-icon">
-                  <ChatIcon size={22} />
-                </div>
                 <span className="chat-empty-title">Сообщений пока нет</span>
                 <span className="chat-empty-hint">
                   Напишите участникам или перетащите файл

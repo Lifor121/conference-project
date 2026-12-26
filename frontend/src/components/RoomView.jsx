@@ -12,6 +12,7 @@ import CatLogo from './CatLogo.jsx'
 import ChatPanel from './ChatPanel.jsx'
 import SettingsModal from './SettingsModal.jsx'
 import {
+  AlertCircleIcon,
   ChatIcon,
   LeaveIcon,
   MicIcon,
@@ -283,11 +284,14 @@ function RemoteScreenTile({
       >
         <div className="stream-placeholder-content">
           <div className="stream-placeholder-icon-wrap">
-            <ScreenShareIcon size={isThumbnail ? 20 : 30} />
-            <span className="stream-live-badge">LIVE</span>
+            <ScreenShareIcon size={isThumbnail ? 18 : 26} />
           </div>
           {!isThumbnail && (
             <div className="stream-placeholder-text">
+              <span className="stream-live-pill">
+                <span className="stream-live-dot" aria-hidden="true" />
+                <span>Эфир</span>
+              </span>
               <span className="stream-placeholder-author">{peer.displayName}</span>
               <span className="stream-placeholder-sub">ведёт трансляцию</span>
             </div>
@@ -782,7 +786,9 @@ export default function RoomView({ session, onLeave }) {
     return (
       <main className="room-viewport error-state">
         <div className="error-dialog-box">
-          <div className="error-icon-circle">!</div>
+          <div className="error-icon-circle">
+            <AlertCircleIcon size={22} />
+          </div>
           <h2>Ошибка подключения</h2>
           <p className="error-desc">{error}</p>
           <button className="primary" onClick={handleLeave}>
@@ -801,11 +807,11 @@ export default function RoomView({ session, onLeave }) {
           <span className="room-title">Комната {session.roomId.slice(0, 8)}…</span>
           <button
             type="button"
-            className="btn-copy-link"
+            className={`btn-copy-link${copied ? ' is-copied' : ''}`}
             onClick={copyMeetingLink}
             title="Скопировать ссылку"
           >
-            {copied ? <CheckIcon size={14} /> : <CopyIcon size={14} />}
+            {copied ? <CheckIcon size={14} className="copied-icon" /> : <CopyIcon size={14} />}
             <span>{copied ? 'Скопировано' : 'Копировать ссылку'}</span>
           </button>
         </div>
@@ -883,6 +889,8 @@ export default function RoomView({ session, onLeave }) {
                 <SettingsIcon size={22} />
               </button>
 
+              <span className="dock-divider" aria-hidden="true" />
+
               <button
                 type="button"
                 className={`dock-btn ${audioEnabled ? 'active' : 'danger-state'}`}
@@ -914,6 +922,8 @@ export default function RoomView({ session, onLeave }) {
                   {screenEnabled ? <ScreenShareOffIcon size={22} /> : <ScreenShareIcon size={22} />}
                 </button>
               )}
+
+              <span className="dock-divider" aria-hidden="true" />
 
               <button
                 type="button"

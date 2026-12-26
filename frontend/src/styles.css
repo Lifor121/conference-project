@@ -763,8 +763,9 @@ label {
 }
 
 .room-title {
-  font-size: 14px;
-  font-weight: 500;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 400;
   color: var(--text-muted);
 }
 
@@ -775,13 +776,17 @@ label {
   padding: 5px 10px;
   border-radius: var(--radius-sm);
   background: var(--surface-raised);
-  border: 1px solid var(--border);
   font-size: 12px;
   color: var(--text);
 }
 
 .btn-copy-link:hover {
-  border-color: var(--border-hover);
+  background: var(--surface-hover);
+}
+
+.btn-copy-link.is-copied {
+  background: var(--success-subtle);
+  color: var(--success);
 }
 
 .topbar-right {
@@ -794,11 +799,9 @@ label {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 10px;
-  border-radius: var(--radius-pill);
-  background: var(--surface-raised);
-  border: 1px solid var(--border);
+  padding: 4px 6px;
   font-size: 13px;
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
 }
 
@@ -811,7 +814,6 @@ label {
   font-size: 12px;
   font-weight: 500;
   background: var(--surface-raised);
-  border: 1px solid var(--border);
 }
 
 .connection-pill.online .status-dot-pulse {
@@ -992,7 +994,7 @@ label {
   background: var(--tile-bg);
   border-radius: var(--radius-lg);
   overflow: hidden;
-  border: 1px solid var(--border);
+  border: 2px solid transparent;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1006,7 +1008,7 @@ label {
 }
 
 .video-tile:hover {
-  border-color: var(--border-hover);
+  border-color: var(--border);
 }
 
 .video-tile:focus-visible {
@@ -1019,7 +1021,7 @@ label {
 .video-tile.is-focused.is-speaking,
 .video-tile.is-thumbnail.is-speaking {
   border-color: var(--accent) !important;
-  box-shadow: 0 0 0 2px var(--accent) !important;
+  box-shadow: none !important;
 }
 
 /* ==========================================================================
@@ -1075,7 +1077,6 @@ label {
 }
 
 .video-tile.is-thumbnail:hover {
-  transform: translateY(-2px);
   border-color: var(--accent);
 }
 
@@ -1115,7 +1116,6 @@ label {
   border-radius: var(--radius-lg);
   overflow: hidden;
   background: var(--tile-bg);
-  border: 1px solid var(--border);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1148,7 +1148,6 @@ label {
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  border: 1px solid var(--border);
 }
 
 .stream-placeholder-content {
@@ -1164,30 +1163,33 @@ label {
 }
 
 .stream-placeholder-icon-wrap {
-  position: relative;
-  width: 56px;
-  height: 56px;
-  border-radius: 50%;
-  background: var(--accent-subtle);
-  color: var(--accent);
+  width: 52px;
+  height: 52px;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--text-muted);
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
-.stream-live-badge {
-  position: absolute;
-  bottom: -3px;
-  right: -3px;
+.stream-live-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--danger);
+  margin-bottom: 2px;
+}
+
+.stream-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
   background: var(--danger);
-  color: #ffffff;
-  font-family: var(--font-mono);
-  font-size: 9px;
-  font-weight: 400;
-  letter-spacing: 0.04em;
-  padding: 1px 5px;
-  border-radius: 4px;
-  line-height: 1.2;
+  flex-shrink: 0;
 }
 
 .stream-placeholder-text {
@@ -1229,7 +1231,6 @@ label {
 
 .stream-watch-btn:hover {
   background: var(--accent-hover);
-  transform: translateY(-1px);
 }
 
 .stream-watch-btn:active {
@@ -1282,13 +1283,7 @@ label {
 .video-tile.is-thumbnail.stream-placeholder .stream-placeholder-icon-wrap {
   width: 28px;
   height: 28px;
-}
-
-.video-tile.is-thumbnail.stream-placeholder .stream-live-badge {
-  font-size: 7px;
-  padding: 0 3px;
-  bottom: -2px;
-  right: -2px;
+  border-radius: var(--radius-sm);
 }
 
 .video-tile.is-thumbnail.stream-placeholder .stream-watch-btn {
@@ -1332,7 +1327,6 @@ label {
   height: 72px;
   border-radius: 50%;
   background: var(--surface);
-  border: 1px solid var(--border);
   color: var(--text-muted);
   display: flex;
   align-items: center;
@@ -1352,7 +1346,6 @@ label {
   border-radius: var(--radius-pill);
   background: var(--badge-bg);
   backdrop-filter: blur(8px);
-  border: 1px solid var(--border);
   font-size: 13px;
   color: var(--badge-text);
   z-index: 5;
@@ -1409,13 +1402,19 @@ label {
 .dock-container {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   padding: 6px 14px;
   border-radius: var(--radius-pill);
   background: var(--dock-bg);
   backdrop-filter: blur(16px);
-  border: 1px solid var(--dock-border);
   box-shadow: var(--dock-shadow);
+}
+
+.dock-divider {
+  width: 1px;
+  height: 24px;
+  background: var(--border);
+  flex-shrink: 0;
 }
 
 .dock-btn {
@@ -1428,7 +1427,6 @@ label {
   justify-content: center;
   color: var(--text);
   background: var(--surface-raised);
-  border: 1px solid var(--border);
 }
 
 .dock-badge {
@@ -1452,24 +1450,20 @@ label {
 
 .dock-btn:hover {
   background: var(--surface-hover);
-  border-color: var(--border-hover);
 }
 
 .dock-btn.active {
   background: var(--surface-raised);
-  border-color: var(--border);
   color: var(--text);
 }
 
 .dock-btn.danger-state {
   background: var(--danger);
-  border-color: var(--danger);
   color: #ffffff;
 }
 
 .dock-btn.danger-state:hover {
   background: var(--danger-hover);
-  border-color: var(--danger-hover);
 }
 
 .dock-btn.secondary {
@@ -1478,29 +1472,24 @@ label {
 
 .dock-btn.screen-active {
   background: var(--accent);
-  border-color: var(--accent);
   color: #ffffff;
 }
 
 .dock-btn.screen-active:hover {
   background: var(--accent-hover);
-  border-color: var(--accent-hover);
 }
 
 .dock-btn.filter-active {
-  background: var(--surface-raised);
-  border-color: var(--accent);
+  background: var(--accent-subtle);
   color: var(--accent);
 }
 
 .dock-btn.filter-active:hover {
   background: var(--surface-hover);
-  border-color: var(--accent-hover);
 }
 
 .dock-btn.leave-action {
   background: var(--danger);
-  border-color: var(--danger);
   color: #ffffff;
   padding: 0 18px;
   width: auto;
@@ -1509,7 +1498,6 @@ label {
 
 .dock-btn.leave-action:hover {
   background: var(--danger-hover);
-  border-color: var(--danger-hover);
 }
 
 /* Оверлеи и модалки */
@@ -1519,8 +1507,8 @@ label {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(14, 19, 27, 0.65);
-  backdrop-filter: blur(8px);
+  padding: 16px;
+  background: var(--backdrop-scrim);
   z-index: 50;
 }
 
@@ -1562,9 +1550,8 @@ label {
   gap: 16px;
   padding: 32px 40px;
   background: var(--surface);
-  border: 1px solid var(--border);
   border-radius: var(--radius-lg);
-  box-shadow: var(--dock-shadow);
+  box-shadow: var(--popover-shadow);
 }
 
 /* Модальное окно настроек */
@@ -1574,9 +1561,8 @@ label {
   max-height: calc(100vh - 48px);
   max-height: calc(100dvh - 48px);
   background: var(--surface);
-  border: 1px solid var(--border);
   border-radius: var(--radius-lg);
-  box-shadow: var(--dock-shadow);
+  box-shadow: var(--popover-shadow);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -1603,10 +1589,6 @@ label {
   color: var(--text);
 }
 
-.settings-header-icon {
-  color: var(--accent);
-}
-
 .settings-modal-close {
   width: 32px;
   height: 32px;
@@ -1615,15 +1597,13 @@ label {
   align-items: center;
   justify-content: center;
   background: transparent;
-  border: 1px solid transparent;
   color: var(--text-muted);
   cursor: pointer;
-  transition: all 0.15s;
+  transition: background-color 0.15s ease, color 0.15s ease;
 }
 
 .settings-modal-close:hover {
   background: var(--surface-hover);
-  border-color: var(--border-hover);
   color: var(--text);
 }
 
@@ -1631,7 +1611,7 @@ label {
   padding: 20px 24px 28px;
   display: flex;
   flex-direction: column;
-  gap: 22px;
+  gap: 18px;
   overflow-y: auto;
 }
 
@@ -1641,6 +1621,11 @@ label {
   gap: 12px;
 }
 
+.settings-section + .settings-section {
+  padding-top: 18px;
+  border-top: 1px solid var(--border);
+}
+
 .settings-section-header {
   display: flex;
   align-items: center;
@@ -1648,12 +1633,9 @@ label {
 }
 
 .settings-section-title {
-  font-size: 11px;
-  font-family: var(--font-mono);
-  font-weight: 500;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
 }
 
 .settings-form-group {
@@ -1664,6 +1646,7 @@ label {
 
 .settings-field-label {
   display: inline-flex;
+  flex-direction: row;
   align-items: center;
   gap: 8px;
   font-size: 13px;
@@ -1672,20 +1655,7 @@ label {
 }
 
 .settings-select {
-  background: var(--surface-raised);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  padding: 9px 12px;
-  color: var(--text);
-  font-size: 13px;
-  outline: none;
-  width: 100%;
   cursor: pointer;
-  transition: border-color 0.15s;
-}
-
-.settings-select:focus {
-  border-color: var(--accent);
 }
 
 .settings-select:disabled {
@@ -1706,7 +1676,6 @@ label {
   gap: 16px;
   padding: 12px 14px;
   background: var(--surface-raised);
-  border: 1px solid var(--border);
   border-radius: var(--radius-md);
 }
 
@@ -1735,7 +1704,7 @@ label {
   width: 44px;
   height: 24px;
   border-radius: 12px;
-  background: var(--border);
+  background: var(--switch-track);
   border: none;
   padding: 0;
   position: relative;
@@ -1780,7 +1749,10 @@ label {
 .settings-segmented-control {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  gap: 8px;
+  gap: 4px;
+  padding: 4px;
+  background: var(--surface-raised);
+  border-radius: var(--radius-md);
 }
 
 .segmented-btn {
@@ -1789,25 +1761,23 @@ label {
   align-items: center;
   justify-content: center;
   gap: 2px;
-  padding: 8px 6px;
-  border-radius: var(--radius-md);
-  background: var(--surface-raised);
-  border: 1px solid var(--border);
+  padding: 7px 6px;
+  border-radius: calc(var(--radius-md) - 3px);
+  background: transparent;
   color: var(--text-muted);
   cursor: pointer;
-  transition: all 0.15s;
+  transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .segmented-btn:hover {
   background: var(--surface-hover);
-  border-color: var(--border-hover);
   color: var(--text);
 }
 
 .segmented-btn.active {
-  background: var(--surface-hover);
-  border-color: var(--accent);
+  background: var(--surface);
   color: var(--text);
+  box-shadow: var(--segment-active-shadow);
 }
 
 .segmented-label {
@@ -1824,7 +1794,10 @@ label {
 .settings-theme-group {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  gap: 8px;
+  gap: 4px;
+  padding: 4px;
+  background: var(--surface-raised);
+  border-radius: var(--radius-md);
 }
 
 .theme-chip-btn {
@@ -1832,28 +1805,26 @@ label {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  padding: 10px 12px;
-  border-radius: var(--radius-md);
-  background: var(--surface-raised);
-  border: 1px solid var(--border);
+  padding: 8px 10px;
+  border-radius: calc(var(--radius-md) - 3px);
+  background: transparent;
   color: var(--text-muted);
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
-  transition: all 0.15s;
+  transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .theme-chip-btn:hover {
   background: var(--surface-hover);
-  border-color: var(--border-hover);
   color: var(--text);
 }
 
 .theme-chip-btn.active {
-  background: var(--surface-hover);
-  border-color: var(--accent);
+  background: var(--surface);
   color: var(--accent);
   font-weight: 600;
+  box-shadow: var(--segment-active-shadow);
 }
 
 .stage-spinner {
@@ -1885,9 +1856,8 @@ label {
   padding: 32px;
   text-align: center;
   background: var(--surface);
-  border: 1px solid var(--border);
   border-radius: var(--radius-lg);
-  box-shadow: var(--dock-shadow);
+  box-shadow: var(--popover-shadow);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -2211,18 +2181,13 @@ label {
   letter-spacing: -0.01em;
 }
 
-.chat-header-icon {
-  color: var(--accent);
-  flex-shrink: 0;
-}
-
 .chat-header-count {
   padding: 1px 6px;
   border-radius: var(--radius-pill);
   background: var(--surface-raised);
-  border: 1px solid var(--border);
   font-family: var(--font-mono);
   font-size: 10px;
+  font-variant-numeric: tabular-nums;
   line-height: 1.45;
   color: var(--text-muted);
 }
@@ -2288,21 +2253,8 @@ label {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   text-align: center;
-}
-
-.chat-empty-icon {
-  width: 46px;
-  height: 46px;
-  border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--surface-raised);
-  border: 1px solid var(--border);
-  color: var(--text-muted);
-  margin-bottom: 2px;
 }
 
 .chat-empty-title {
@@ -2328,7 +2280,6 @@ label {
   padding: 9px 11px;
   border-radius: var(--radius-md);
   background: var(--surface-raised);
-  border: 1px solid var(--border);
 }
 
 .chat-message.is-grouped {
@@ -2338,7 +2289,6 @@ label {
 .chat-message.is-own {
   align-self: flex-end;
   background: var(--accent-subtle);
-  border-color: var(--accent-border);
 }
 
 .chat-message-meta {
@@ -2364,6 +2314,7 @@ label {
 .chat-message-time {
   font-family: var(--font-mono);
   font-size: 10px;
+  font-variant-numeric: tabular-nums;
   color: var(--text-dim);
   flex-shrink: 0;
 }
@@ -2404,7 +2355,6 @@ label {
   position: relative;
   border-radius: var(--radius-sm);
   overflow: hidden;
-  border: 1px solid var(--border);
   background: var(--bg-subtle);
   display: flex;
   align-items: center;
@@ -2463,7 +2413,6 @@ label {
   justify-content: center;
   background: var(--dock-bg);
   color: var(--text);
-  border: 1px solid var(--dock-border);
   box-shadow: var(--dock-shadow);
   backdrop-filter: blur(8px);
   cursor: pointer;
@@ -2693,8 +2642,7 @@ label {
   padding: 6px;
   border-radius: var(--radius-md);
   background: var(--surface);
-  border: 1px solid var(--border-hover);
-  box-shadow: var(--dock-shadow);
+  box-shadow: var(--popover-shadow);
   animation: contextMenuFadeIn 0.12s ease-out;
 }
 
@@ -2705,7 +2653,6 @@ label {
   padding: 8px 10px;
   border-radius: var(--radius-sm);
   background: var(--surface);
-  border: 1px solid var(--border);
   min-width: 210px;
   max-width: 100%;
 }
@@ -2730,7 +2677,6 @@ label {
   align-items: center;
   justify-content: center;
   color: var(--text-muted);
-  border: 1px solid transparent;
   flex-shrink: 0;
   transition: background var(--transition-fast), color var(--transition-fast);
 }
@@ -2747,17 +2693,14 @@ label {
   padding: 8px 10px;
   border-radius: var(--radius-sm);
   background: var(--surface);
-  border: 1px solid var(--border);
   color: var(--text);
   text-decoration: none;
   min-width: 0;
-  transition: border-color var(--transition-fast), background var(--transition-fast), transform var(--transition-fast);
+  transition: background var(--transition-fast), transform var(--transition-fast);
 }
 
 .chat-attachment-card:hover {
-  border-color: var(--accent-border);
   background: var(--surface-hover);
-  transform: translateY(-1px);
 }
 
 .chat-attachment-card:active {
@@ -2773,7 +2716,6 @@ label {
   align-items: center;
   justify-content: center;
   background: var(--accent-subtle);
-  border: 1px solid var(--accent-border);
   color: var(--accent);
   font-family: var(--font-mono);
   font-size: 10px;
@@ -2825,16 +2767,13 @@ label {
   justify-content: center;
   background: var(--surface);
   color: var(--text);
-  border: 1px solid var(--border-hover);
-  box-shadow: var(--dock-shadow);
+  box-shadow: var(--popover-shadow);
   z-index: 4;
-  transition: background var(--transition-fast), transform var(--transition-fast), border-color var(--transition-fast);
+  transition: background var(--transition-fast), transform var(--transition-fast);
 }
 
 .chat-scroll-bottom-btn:hover {
   background: var(--surface-hover);
-  border-color: var(--accent-border);
-  transform: translateY(-1px);
 }
 
 .chat-scroll-bottom-btn:active {
@@ -2893,7 +2832,6 @@ label {
   padding: 4px 7px;
   border-radius: var(--radius-sm);
   background: var(--surface-raised);
-  border: 1px solid var(--border);
   font-size: 12px;
   color: var(--text);
 }
@@ -2903,7 +2841,6 @@ label {
   height: 24px;
   border-radius: 4px;
   object-fit: cover;
-  border: 1px solid var(--border);
   flex-shrink: 0;
 }
 
@@ -2950,7 +2887,7 @@ label {
   padding: 5px;
   border-radius: var(--radius-md);
   background: var(--surface-raised);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
 }
 
@@ -3171,7 +3108,10 @@ label {
 @media (prefers-reduced-motion: reduce) {
   .chat-drawer,
   .chat-lightbox,
-  .chat-context-menu {
+  .chat-context-menu,
+  .tile-context-menu,
+  .stage-spinner,
+  .mini-spinner {
     animation: none;
     transition: none;
   }
@@ -3414,13 +3354,30 @@ label {
     padding: 0 12px calc(8px + env(safe-area-inset-bottom, 0px));
   }
 
+  .dock-container {
+    gap: 7px;
+    padding: 6px 10px;
+  }
+
   .dock-btn {
-    width: 44px;
-    height: 44px;
+    width: 40px;
+    height: 40px;
+  }
+
+  .dock-divider {
+    height: 20px;
   }
 
   .dock-btn.leave-action {
-    padding: 0 14px;
+    padding: 0 12px;
+  }
+
+  .settings-modal-header {
+    padding: 14px 18px 12px;
+  }
+
+  .settings-modal-content {
+    padding: 16px 18px 22px;
   }
 
   .chat-drawer {

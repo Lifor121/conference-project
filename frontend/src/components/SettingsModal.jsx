@@ -4,7 +4,6 @@ import {
   MicIcon,
   MonitorIcon,
   MoonIcon,
-  SettingsIcon,
   SunIcon,
   VideoIcon,
 } from './icons.jsx'
@@ -168,7 +167,6 @@ export default function SettingsModal({
       >
         <header className="settings-modal-header">
           <div className="settings-modal-title">
-            <SettingsIcon size={20} className="settings-header-icon" />
             <h2>Настройки</h2>
           </div>
           <button
