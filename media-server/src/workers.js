@@ -43,6 +43,17 @@ class WorkerPool {
   get size() {
     return this.workers.length;
   }
+
+  close() {
+    for (const worker of this.workers) {
+      try {
+        if (!worker.closed) worker.close();
+      } catch {
+        // воркер мог уже закрыться
+      }
+    }
+    this.workers = [];
+  }
 }
 
 const workerPool = new WorkerPool();

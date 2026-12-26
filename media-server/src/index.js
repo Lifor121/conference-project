@@ -223,6 +223,26 @@ const start = async () => {
 };
 
 if (require.main === module) {
+  let shuttingDown = false;
+  const shutdown = (signal) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[media-server] получен ${signal}, завершаем работу`);
+    const forceExit = setTimeout(() => process.exit(0), 500);
+    forceExit.unref?.();
+    for (const client of wss.clients) {
+      client.terminate();
+    }
+    wss.close(() => {
+      server.close(() => {
+        workerPool.close();
+        process.exit(0);
+      });
+    });
+  };
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.once('SIGINT', () => shutdown('SIGINT'));
+
   start().catch((err) => {
     console.error('[media-server] startup failed:', err);
     process.exit(1);
