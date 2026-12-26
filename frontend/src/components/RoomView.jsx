@@ -8,6 +8,7 @@ import {
   unlockAutoplayAudio,
 } from '../audio/audioSink.js'
 import { useTheme } from '../theme.js'
+import { useBackNavigation } from '../hooks/useBackNavigation.js'
 import {
   getSavedChatOpen,
   setSavedCameraEnabled,
@@ -727,6 +728,7 @@ export default function RoomView({ session, onLeave }) {
   const { theme, setTheme } = useTheme()
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [chatOpen, setChatOpenLocal] = useState(() => getSavedChatOpen())
+  const chatBackRef = useRef(null)
 
   useEffect(() => {
     syncRoomChatOpen(chatOpen)
@@ -834,6 +836,34 @@ export default function RoomView({ session, onLeave }) {
 
   const activeFocusedId = tileIds.includes(focusedTileId) ? focusedTileId : null
   const activeFullscreenId = tileIds.includes(fullscreenTileId) ? fullscreenTileId : null
+
+  const handleBackNavigation = useCallback(() => {
+    if (chatBackRef.current?.()) return true
+    if (activeFullscreenId) {
+      setFullscreenTileId(null)
+      return true
+    }
+    if (contextMenu) {
+      setContextMenu(null)
+      return true
+    }
+    if (settingsOpen) {
+      setSettingsOpen(false)
+      return true
+    }
+    if (chatOpen) {
+      handleCloseChat()
+      return true
+    }
+    if (activeFocusedId) {
+      setFocusedTileId(null)
+      return true
+    }
+    handleLeave()
+    return false
+  }, [activeFullscreenId, contextMenu, settingsOpen, chatOpen, activeFocusedId, handleCloseChat, handleLeave])
+
+  useBackNavigation({ enabled: true, onBack: handleBackNavigation })
 
   const openTileFullscreen = useCallback((id) => {
     if (id.endsWith('-screen')) {
@@ -1202,6 +1232,7 @@ export default function RoomView({ session, onLeave }) {
             onSendMessage={sendChatMessage}
             onDeleteMessage={deleteChatMessage}
             onClose={handleCloseChat}
+            backHandlerRef={chatBackRef}
           />
         )}
       </div>

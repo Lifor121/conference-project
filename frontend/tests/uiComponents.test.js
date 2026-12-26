@@ -981,4 +981,74 @@ describe('UI components (M7 #1–#4)', () => {
 
     m.unmount()
   })
+
+  it('RoomView handles popstate back navigation in logical order before leaving room', async () => {
+    const stack = [{ page: 'home' }, { page: 'prejoin' }]
+    let idx = 1
+    let pushCount = 0
+    let backCount = 0
+    const mockHistory = {
+      get state() { return stack[idx] },
+      pushState(state) {
+        pushCount += 1
+        stack.splice(idx + 1)
+        stack.push(state)
+        idx = stack.length - 1
+      },
+      back() {
+        backCount += 1
+        if (idx > 0) idx -= 1
+      },
+    }
+    globalThis.window.history = mockHistory
+
+    let leaveCalls = 0
+    const m = harness.mount(() => RoomView({
+      session: { roomId: 'room-back', displayName: 'Алиса' },
+      onLeave: () => { leaveCalls += 1 },
+    }))
+    await m.flush()
+    assert.equal(pushCount, 1)
+
+    // Открываем чат, настройки и полноэкранный просмотр плитки
+    const dockBtns = findAll(m.tree, (n) => n.type === 'button' && String(n.props?.className || '').includes('dock-btn'))
+    dockBtns[0].props.onClick() // settings
+    dockBtns[5].props.onClick() // chat
+    const fsBtn = findAll(m.tree, (n) => n.type === 'button' && String(n.props?.className || '').includes('tile-fullscreen-btn'))[0]
+    fsBtn.props.onClick({ stopPropagation() {} })
+    await m.flush()
+
+    const fireBack = async () => {
+      idx -= 1
+      globalThis.window.dispatchEvent(new Event('popstate'))
+      await m.flush()
+    }
+
+    // 1. закрывается fullscreen tile
+    await fireBack()
+    assert.equal(findAll(m.tree, (n) => String(n.props?.className || '').includes('tile-lightbox')).length, 0)
+    assert.equal(findAll(m.tree, (n) => n.props?.role === 'dialog' && String(n.props?.className || '').includes('settings-modal')).length, 1)
+    assert.equal(findAll(m.tree, (n) => n.type === 'aside' && String(n.props?.className || '').includes('chat-drawer')).length, 1)
+    assert.equal(leaveCalls, 0)
+
+    // 2. закрываются настройки
+    await fireBack()
+    assert.equal(findAll(m.tree, (n) => n.props?.role === 'dialog' && String(n.props?.className || '').includes('settings-modal')).length, 0)
+    assert.equal(findAll(m.tree, (n) => n.type === 'aside' && String(n.props?.className || '').includes('chat-drawer')).length, 1)
+    assert.equal(leaveCalls, 0)
+
+    // 3. закрывается чат
+    await fireBack()
+    assert.equal(findAll(m.tree, (n) => n.type === 'aside' && String(n.props?.className || '').includes('chat-drawer')).length, 0)
+    assert.equal(leaveCalls, 0)
+
+    // 4. выход из комнаты (новый guard НЕ пушится)
+    const pushesBeforeLeave = pushCount
+    await fireBack()
+    assert.equal(leaveCalls, 1)
+    assert.equal(pushCount, pushesBeforeLeave)
+
+    m.unmount()
+    assert.equal(backCount, 0)
+  })
 })

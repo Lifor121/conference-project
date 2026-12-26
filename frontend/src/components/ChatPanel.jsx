@@ -462,6 +462,7 @@ export default function ChatPanel({
   onSendMessage,
   onDeleteMessage,
   onClose,
+  backHandlerRef = null,
   maxFiles = DEFAULT_MAX_FILES,
   maxFileSizeBytes = DEFAULT_MAX_FILE_SIZE_BYTES,
 }) {
@@ -562,6 +563,24 @@ export default function ChatPanel({
   const closeContextMenu = useCallback(() => {
     setContextMenu(null)
   }, [])
+
+  useEffect(() => {
+    if (!backHandlerRef) return undefined
+    backHandlerRef.current = () => {
+      if (contextMenu) {
+        closeContextMenu()
+        return true
+      }
+      if (activeLightboxItem) {
+        closeLightbox()
+        return true
+      }
+      return false
+    }
+    return () => {
+      backHandlerRef.current = null
+    }
+  }, [backHandlerRef, contextMenu, activeLightboxItem, closeContextMenu, closeLightbox])
 
   const openContextMenu = useCallback((e, { message, attachment = null, isOwn }) => {
     e?.preventDefault?.()
