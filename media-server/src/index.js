@@ -66,6 +66,22 @@ internalRouter.post('/rooms/:roomId/chat', (req, res) => {
   res.status(200).json({ delivered });
 });
 
+internalRouter.post('/rooms/:roomId/chat/delete', (req, res) => {
+  const body = req.body;
+  if (!isPlainObject(body) || typeof body.messageId !== 'string' || body.messageId.length === 0) {
+    res.status(400).json({ error: 'Invalid chat delete payload' });
+    return;
+  }
+  const room = getRoom(req.params.roomId);
+  const delivered = room
+    ? room.broadcast('chatMessageDeleted', {
+      roomId: req.params.roomId,
+      messageId: body.messageId,
+    })
+    : 0;
+  res.status(200).json({ delivered });
+});
+
 internalRouter.post('/rooms/:roomId/close', async (req, res, next) => {
   try {
     const { roomId } = req.params;

@@ -116,6 +116,7 @@ id генерирует клиентом (инкремент), сервер ко
 | ping           | {} — метка живого соединения (см. «Переподключение»), клиенту наверх не отдаётся |
 | mediaStalled   | { producers: [{ producerId, kind, source }] } — сервер не получает ваше медиа |
 | chatMessage    | { id, room_id, seq, peer_id, sender_name, text, attachments, created_at } — новое сообщение чата комнаты |
+| chatMessageDeleted | { roomId, messageId } — сообщение чата удалено владельцем |
 | roomClosed     | { roomId } — комната закрыта, клиент завершает сессию и останавливает медиа |
 
 ## Переподключение
