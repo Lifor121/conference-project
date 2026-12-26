@@ -13,6 +13,12 @@ import {
   getSavedDeepFilterEnabled,
   setSavedDeepFilterEnabled,
 } from '../audio/deepFilterNet.js'
+import {
+  getSavedCameraEnabled,
+  getSavedMicEnabled,
+  setSavedCameraEnabled,
+  setSavedMicEnabled,
+} from '../preferences.js'
 
 const DEFAULT_NAME = 'Гость'
 const DISPLAY_NAME_KEY = 'pettyconf:displayName'
@@ -75,17 +81,23 @@ export default function PreJoinScreen({ roomId, initialMedia = null, onJoin }) {
 
   const initialAudioLive = Boolean(initialMedia?.audioEnabled && isTrackLive(initialMedia.audioTrack))
   const initialVideoLive = Boolean(initialMedia?.videoEnabled && isTrackLive(initialMedia.videoTrack))
+  const initialWantedAudioRef = useRef(initialMedia ? initialAudioLive : getSavedMicEnabled())
+  const initialWantedVideoRef = useRef(initialMedia ? initialVideoLive : getSavedCameraEnabled())
 
   const [displayName, setDisplayName] = useState(getSavedDisplayName)
   const [audio, setAudio] = useState(() =>
     initialMedia
       ? { status: 'ready', on: initialAudioLive, error: null }
-      : { status: 'requesting', on: true, error: null },
+      : initialWantedAudioRef.current
+        ? { status: 'requesting', on: true, error: null }
+        : { status: 'ready', on: false, error: null },
   )
   const [video, setVideo] = useState(() =>
     initialMedia
       ? { status: 'ready', on: initialVideoLive, error: null }
-      : { status: 'requesting', on: true, error: null },
+      : initialWantedVideoRef.current
+        ? { status: 'requesting', on: true, error: null }
+        : { status: 'ready', on: false, error: null },
   )
   const [selected, setSelected] = useState(() => ({
     cameraId: initialMedia?.devices?.cameraId || '',
@@ -161,6 +173,36 @@ export default function PreJoinScreen({ roomId, initialMedia = null, onJoin }) {
   }, [attachTrack, refreshDevices])
 
   const acquireInitial = useCallback(async () => {
+    const wantAudio = initialWantedAudioRef.current
+    const wantVideo = initialWantedVideoRef.current
+
+    if (!wantAudio && !wantVideo) {
+      await refreshDevices()
+      return
+    }
+
+    if (wantAudio && !wantVideo) {
+      const micPerm = await queryPermissionState('microphone')
+      if (!aliveRef.current) return
+      if (micPerm === 'denied') {
+        setAudio({ status: 'denied', on: false, error: null })
+        return
+      }
+      await acquire('audio')
+      return
+    }
+
+    if (!wantAudio && wantVideo) {
+      const camPerm = await queryPermissionState('camera')
+      if (!aliveRef.current) return
+      if (camPerm === 'denied') {
+        setVideo({ status: 'denied', on: false, error: null })
+        return
+      }
+      await acquire('video')
+      return
+    }
+
     const [micPerm, camPerm] = await Promise.all([
       queryPermissionState('microphone'),
       queryPermissionState('camera'),
@@ -296,8 +338,12 @@ export default function PreJoinScreen({ roomId, initialMedia = null, onJoin }) {
         stream.removeTrack(track)
         track.stop()
       }
+      if (isAudio) setSavedMicEnabled(false)
+      else setSavedCameraEnabled(false)
       setState({ status: 'ready', on: false, error: null })
     } else {
+      if (isAudio) setSavedMicEnabled(true)
+      else setSavedCameraEnabled(true)
       const deviceId = isAudio ? selected.micId : selected.cameraId
       acquire(kind, deviceId, { ideal: true })
     }

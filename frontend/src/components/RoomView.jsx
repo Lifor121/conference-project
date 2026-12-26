@@ -8,6 +8,12 @@ import {
   unlockAutoplayAudio,
 } from '../audio/audioSink.js'
 import { useTheme } from '../theme.js'
+import {
+  getSavedChatOpen,
+  setSavedCameraEnabled,
+  setSavedChatOpen,
+  setSavedMicEnabled,
+} from '../preferences.js'
 import CatLogo from './CatLogo.jsx'
 import ChatPanel from './ChatPanel.jsx'
 import SettingsModal from './SettingsModal.jsx'
@@ -565,17 +571,33 @@ export default function RoomView({ session, onLeave }) {
     markChatRead = () => {},
   } = useRoom({ session })
 
+  const handleToggleAudio = useCallback(() => {
+    setSavedMicEnabled(!audioEnabled)
+    toggleAudio()
+  }, [audioEnabled, toggleAudio])
+
+  const handleToggleVideo = useCallback(() => {
+    setSavedCameraEnabled(!videoEnabled)
+    toggleVideo()
+  }, [videoEnabled, toggleVideo])
+
   const handleLeave = useCallback(() => {
     onLeave(detachMediaForPreJoin?.())
   }, [onLeave, detachMediaForPreJoin])
 
   const { theme, setTheme } = useTheme()
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [chatOpen, setChatOpenLocal] = useState(false)
+  const [chatOpen, setChatOpenLocal] = useState(() => getSavedChatOpen())
+
+  useEffect(() => {
+    syncRoomChatOpen(chatOpen)
+    if (chatOpen) markChatRead()
+  }, [chatOpen, syncRoomChatOpen, markChatRead])
 
   const handleToggleChat = useCallback(() => {
     setChatOpenLocal((prev) => {
       const next = !prev
+      setSavedChatOpen(next)
       syncRoomChatOpen(next)
       if (next) markChatRead()
       return next
@@ -584,6 +606,7 @@ export default function RoomView({ session, onLeave }) {
 
   const handleCloseChat = useCallback(() => {
     setChatOpenLocal(false)
+    setSavedChatOpen(false)
     syncRoomChatOpen(false)
   }, [syncRoomChatOpen])
 
@@ -894,7 +917,7 @@ export default function RoomView({ session, onLeave }) {
               <button
                 type="button"
                 className={`dock-btn ${audioEnabled ? 'active' : 'danger-state'}`}
-                onClick={toggleAudio}
+                onClick={handleToggleAudio}
                 disabled={phase === 'connecting' || (phase === 'reconnecting' && !audioEnabled)}
                 title={audioEnabled ? 'Выключить микрофон' : 'Включить микрофон'}
               >
@@ -904,7 +927,7 @@ export default function RoomView({ session, onLeave }) {
               <button
                 type="button"
                 className={`dock-btn ${videoEnabled ? 'active' : 'danger-state'}`}
-                onClick={toggleVideo}
+                onClick={handleToggleVideo}
                 disabled={phase === 'connecting' || (phase === 'reconnecting' && !videoEnabled)}
                 title={videoEnabled ? 'Выключить камеру' : 'Включить камеру'}
               >
@@ -1011,8 +1034,8 @@ export default function RoomView({ session, onLeave }) {
           onStopWatch={() => unwatchScreen(contextMenu.peerId)}
           audioEnabled={audioEnabled}
           videoEnabled={videoEnabled}
-          toggleAudio={toggleAudio}
-          toggleVideo={toggleVideo}
+          toggleAudio={handleToggleAudio}
+          toggleVideo={handleToggleVideo}
         />
       )}
 

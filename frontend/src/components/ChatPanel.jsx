@@ -17,6 +17,7 @@ import {
   VolumeIcon,
   VolumeOffIcon,
 } from './icons.jsx'
+import { getSavedChatWidthRaw, setSavedChatWidth } from '../preferences.js'
 
 const DEFAULT_MAX_FILES = 5
 const DEFAULT_MAX_FILE_SIZE_BYTES = 25 * 1024 * 1024
@@ -25,7 +26,6 @@ const GROUP_WINDOW_MS = 3 * 60 * 1000
 const SCROLL_BOTTOM_THRESHOLD_PX = 120
 const AUTO_SCROLL_THRESHOLD_PX = 64
 
-const CHAT_WIDTH_KEY = 'pettyconf:chatWidth'
 const DEFAULT_CHAT_WIDTH = 360
 const MIN_CHAT_WIDTH = 300
 const MAX_CHAT_WIDTH = 640
@@ -75,24 +75,13 @@ function clampChatWidth(width, viewportWidth = getViewportWidth()) {
 }
 
 function readSavedChatWidth() {
-  let saved = null
-  try {
-    saved = typeof localStorage !== 'undefined' ? localStorage.getItem(CHAT_WIDTH_KEY) : null
-  } catch {
-    saved = null
-  }
+  const saved = getSavedChatWidthRaw()
   if (saved == null || saved === '') return clampChatWidth(DEFAULT_CHAT_WIDTH)
   return clampChatWidth(Number(saved))
 }
 
 function persistChatWidth(width) {
-  try {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(CHAT_WIDTH_KEY, String(width))
-    }
-  } catch {
-    // приватный режим без доступа к localStorage
-  }
+  setSavedChatWidth(width)
 }
 
 function normalizeMime(contentType) {

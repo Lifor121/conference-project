@@ -840,4 +840,59 @@ describe('UI components (M7 #1–#4)', () => {
       process.off('unhandledRejection', onUnhandled)
     }
   })
+
+  it('persists mic, camera, and chatOpen preferences in localStorage across PreJoinScreen and RoomView', async () => {
+    const { storage } = setupGlobals()
+    storage.set('pettyconf:micEnabled', 'false')
+    storage.set('pettyconf:cameraEnabled', 'false')
+    storage.set('pettyconf:chatOpen', 'true')
+
+    const gumCalls = []
+    Object.defineProperty(globalThis, 'navigator', {
+      value: {
+        mediaDevices: {
+          enumerateDevices: async () => [],
+          getUserMedia: async (c) => {
+            gumCalls.push(c)
+            return new globalThis.MediaStream()
+          },
+        },
+      },
+      configurable: true,
+    })
+
+    const mPre = harness.mount(() => PreJoinScreen({ roomId: 'room-prefs', onJoin: () => {} }))
+    await mPre.flush()
+    assert.equal(gumCalls.length, 0)
+    const quickBtns = findAll(mPre.tree, (n) => n.type === 'button' && String(n.props?.className || '').includes('quick-ctl-btn'))
+    assert.ok(String(quickBtns[0].props.className).includes('muted'))
+    assert.ok(String(quickBtns[1].props.className).includes('muted'))
+    quickBtns[0].props.onClick()
+    await mPre.flush()
+    assert.equal(storage.get('pettyconf:micEnabled'), 'true')
+    mPre.unmount()
+
+    let syncedChatOpen = null
+    let readCount = 0
+    roomMockState.setChatOpen = (v) => { syncedChatOpen = v }
+    roomMockState.markChatRead = () => { readCount += 1 }
+    const mRoom = harness.mount(() => RoomView({
+      session: { roomId: 'room-prefs', displayName: 'Алиса' },
+      onLeave: () => {},
+    }))
+    await mRoom.flush()
+    assert.equal(syncedChatOpen, true)
+    assert.ok(readCount >= 1)
+    assert.equal(findAll(mRoom.tree, (n) => n.type === 'aside' && String(n.props?.className || '').includes('chat-drawer')).length, 1)
+
+    const dockBtns = findAll(mRoom.tree, (n) => n.type === 'button' && String(n.props?.className || '').includes('dock-btn'))
+    dockBtns[1].props.onClick()
+    dockBtns[2].props.onClick()
+    dockBtns[5].props.onClick()
+    await mRoom.flush()
+    assert.equal(storage.get('pettyconf:micEnabled'), 'false')
+    assert.equal(storage.get('pettyconf:cameraEnabled'), 'false')
+    assert.equal(storage.get('pettyconf:chatOpen'), 'false')
+    mRoom.unmount()
+  })
 })
