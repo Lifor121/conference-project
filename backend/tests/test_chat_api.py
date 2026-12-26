@@ -342,3 +342,57 @@ async def test_upload_rejects_missing_closing_boundary(client, mock_s3_server):
     )
     assert res.status_code == 400
     assert mock_s3_server.keys_for_prefix(f"rooms/{room_id}/") == []
+
+
+async def test_delete_message_ownership_s3_cleanup_and_errors(client, mock_s3_server):
+    room_id = await _create_room(client, "delete-msg-room")
+
+    up = await _upload_file(client, room_id, PEER_A, "to-delete.png", b"\x89PNGdata", "image/png")
+    assert up.status_code == 201
+    file_id = up.json()["id"]
+
+    msg_res = await client.post(
+        f"/api/rooms/{room_id}/messages",
+        json={
+            "peer_id": PEER_A,
+            "sender_name": "Alice",
+            "text": "Удали меня",
+            "file_ids": [file_id],
+        },
+    )
+    assert msg_res.status_code == 201
+    msg_id = msg_res.json()["id"]
+    assert mock_s3_server.keys_for_prefix(f"rooms/{room_id}/") == [f"rooms/{room_id}/{file_id}"]
+
+    # Невалидный peer_id -> 422
+    bad_peer_res = await client.delete(f"/api/rooms/{room_id}/messages/{msg_id}?peer_id=short")
+    assert bad_peer_res.status_code == 422
+
+    # Чужой участник не может удалить сообщение -> 403
+    forbidden_res = await client.delete(f"/api/rooms/{room_id}/messages/{msg_id}?peer_id={PEER_B}")
+    assert forbidden_res.status_code == 403
+
+    # Несуществующее сообщение -> 404
+    missing_res = await client.delete(
+        f"/api/rooms/{room_id}/messages/{uuid.uuid4()}?peer_id={PEER_A}"
+    )
+    assert missing_res.status_code == 404
+
+    # Сбой S3 при удалении вложений -> 503, сообщение и файл остаются доступными для повтора
+    mock_s3_server.fail_next("POST", status=500)
+    s3_fail_res = await client.delete(f"/api/rooms/{room_id}/messages/{msg_id}?peer_id={PEER_A}")
+    assert s3_fail_res.status_code == 503
+    assert len((await client.get(f"/api/rooms/{room_id}/messages")).json()) == 1
+    assert mock_s3_server.keys_for_prefix(f"rooms/{room_id}/") == [f"rooms/{room_id}/{file_id}"]
+
+    # Владелец успешно удаляет сообщение -> 204, удалено из БД и из S3
+    ok_res = await client.delete(f"/api/rooms/{room_id}/messages/{msg_id}?peer_id={PEER_A}")
+    assert ok_res.status_code == 204
+    assert (await client.get(f"/api/rooms/{room_id}/messages")).json() == []
+    assert mock_s3_server.keys_for_prefix(f"rooms/{room_id}/") == []
+    assert (await client.get(f"/api/rooms/{room_id}/files/{file_id}")).status_code == 404
+
+    # Закрытая комната -> 410
+    assert (await client.delete(f"/api/rooms/{room_id}")).status_code == 204
+    closed_res = await client.delete(f"/api/rooms/{room_id}/messages/{msg_id}?peer_id={PEER_A}")
+    assert closed_res.status_code == 410

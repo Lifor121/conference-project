@@ -166,6 +166,48 @@ describe('media-server chat & room-close lifecycle (M3)', () => {
     assert.deepEqual(await authOkRes.json(), { delivered: 1 });
   });
 
+  it('POST /internal/rooms/:roomId/chat/delete шлёт chatMessageDeleted joined-пирам и проверяет токен/тело', async () => {
+    const room = await getOrCreateRoom('chat-del-room-1', makeFakePool());
+    createdRooms.push(room);
+
+    const joinedSock = makeSocket();
+    const joinedPeer = new Peer({ socket: joinedSock, id: 'peer_del_joined' });
+    joinedPeer.joined = true;
+    room.addPeer(joinedPeer);
+
+    const unjoinedSock = makeSocket();
+    const unjoinedPeer = new Peer({ socket: unjoinedSock, id: 'peer_del_wait' });
+    unjoinedPeer.joined = false;
+    room.addPeer(unjoinedPeer);
+
+    const badRes = await fetch(`${baseUrl}/internal/rooms/chat-del-room-1/chat/delete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(badRes.status, 400);
+
+    const okRes = await fetch(`${baseUrl}/internal/rooms/chat-del-room-1/chat/delete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messageId: 'msg-42' }),
+    });
+    assert.equal(okRes.status, 200);
+    assert.deepEqual(await okRes.json(), { delivered: 1 });
+    assert.deepEqual(joinedSock.sent, [
+      { notification: 'chatMessageDeleted', data: { roomId: 'chat-del-room-1', messageId: 'msg-42' } },
+    ]);
+    assert.equal(unjoinedSock.sent.length, 0);
+
+    config.internalApiSecret = 'del-secret';
+    const forbiddenRes = await fetch(`${baseUrl}/internal/rooms/chat-del-room-1/chat/delete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messageId: 'msg-42' }),
+    });
+    assert.equal(forbiddenRes.status, 403);
+  });
+
   it('POST /internal/rooms/:roomId/close шлёт roomClosed и закрывает комнату без вызова backend (notifyBackend: false)', async () => {
     const backendCalls = [];
     globalThis.fetch = async (url, init = {}) => {

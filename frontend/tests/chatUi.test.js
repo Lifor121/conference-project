@@ -356,6 +356,10 @@ describe('api/client.js chat endpoints (M4)', () => {
     await api.getRoomMessages('room-1')
     assert.equal(calls[2].url, '/api/rooms/room-1/messages')
     assert.equal(api.getRoomFileUrl('room-1', 'file-1'), '/api/rooms/room-1/files/file-1')
+
+    await api.deleteRoomMessage('room-1', 'msg-1', 'peer_self_1234')
+    assert.equal(calls[3].url, '/api/rooms/room-1/messages/msg-1?peer_id=peer_self_1234')
+    assert.equal(calls[3].init.method, 'DELETE')
   })
 })
 
@@ -485,6 +489,30 @@ describe('useRoom chat history, unread count, and roomClosed (M4)', () => {
       await hook.flush()
       assert.equal(hook.current.chatUnreadCount, 0)
 
+      // Уведомление chatMessageDeleted удаляет сообщение из списка и уменьшает счётчик непрочитанных
+      const unreadMsg = {
+        id: 'm-4',
+        room_id: 'room-chat',
+        seq: 4,
+        peer_id: 'peer_other_5678',
+        sender_name: 'Боб',
+        text: 'Ошибочное',
+        attachments: [],
+        created_at: '2026-12-24T22:38:00Z',
+      }
+      sig.opts.onNotification('chatMessage', unreadMsg)
+      await hook.flush()
+      assert.equal(hook.current.chatUnreadCount, 1)
+      sig.opts.onNotification('chatMessageDeleted', { roomId: 'room-chat', messageId: 'm-4' })
+      await hook.flush()
+      assert.equal(hook.current.chatUnreadCount, 0)
+      assert.equal(hook.current.chatMessages.some((m) => m.id === 'm-4'), false)
+
+      // Повторно пришедшее удалённое сообщение не воскресает
+      sig.opts.onNotification('chatMessage', unreadMsg)
+      await hook.flush()
+      assert.equal(hook.current.chatMessages.some((m) => m.id === 'm-4'), false)
+
       // Уведомление roomClosed закрывает сигналинг, останавливает треки и переводит в error
       sig.opts.onNotification('roomClosed', { roomId: 'room-chat' })
       await hook.flush()
@@ -586,18 +614,22 @@ describe('ChatPanel UI (M4)', () => {
     assert.equal(imgs.length, 1)
     assert.equal(imgs[0].props.src, '/api/rooms/r1/files/f-png')
 
-    // У изображения есть кнопка раскрытия на весь экран и ссылка скачивания (без дублирующей карточки)
+    // У изображения есть кнопка раскрытия по клику на фото, но НЕТ overlay-кнопок «Развернуть»/«Скачать» в чате
     const previewBtns = findAll(
       panel.tree,
       (n) => n.type === 'button' && String(n.props?.className || '').includes('chat-attachment-preview-btn'),
     )
     assert.equal(previewBtns.length, 1)
-    const imgDownloadLink = findAll(
-      panel.tree,
-      (n) => n.type === 'a' && n.props?.download === 'pic.png',
+    assert.equal(
+      findAll(panel.tree, (n) => String(n.props?.className || '').includes('chat-media-actions')).length,
+      0,
     )
-    assert.equal(imgDownloadLink.length, 1)
+    assert.equal(
+      findAll(panel.tree, (n) => n.type === 'a' && n.props?.download === 'pic.png').length,
+      0,
+    )
 
+    // У файла без предпросмотра (SVG) остаётся обычная карточка скачивания
     const cardAnchors = findAll(
       panel.tree,
       (n) => n.type === 'a' && String(n.props?.className || '').includes('chat-attachment-card'),
@@ -839,6 +871,216 @@ describe('ChatPanel UI (M4)', () => {
       await panel.flush()
       assert.equal(sent.length, 1)
       assert.equal(sent[0].files[0].name, 'screenshot.png')
+    } finally {
+      panel.unmount()
+    }
+  })
+
+  it('рендерит кастомный видеоплеер без нативного controls и открывает видео в Lightbox', async () => {
+    const messages = [
+      {
+        id: 'v-1',
+        peer_id: 'peer_other',
+        sender_name: 'Боб',
+        text: '',
+        created_at: '2026-12-24T12:00:00Z',
+        attachments: [
+          {
+            id: 'vid-1',
+            filename: 'clip.mp4',
+            content_type: 'video/mp4',
+            size_bytes: 4096,
+            download_url: '/api/rooms/r1/files/vid-1',
+          },
+        ],
+      },
+    ]
+
+    const panel = harness.mount(() => ChatPanel({ messages, myPeerId: 'peer_self_1234' }))
+    try {
+      const videoEl = findAll(panel.tree, (n) => n.type === 'video')[0]
+      assert.ok(videoEl)
+      // Нативный controls отключён, чтобы браузер не открывал свой fullscreen
+      assert.equal(Boolean(videoEl.props.controls), false)
+
+      // Показывается только текущее время без длительности
+      const timeEl = findAll(
+        panel.tree,
+        (n) => String(n.props?.className || '').includes('chat-video-time'),
+      )[0]
+      assert.ok(timeEl)
+      assert.equal(textOf(timeEl), '0:00')
+      assert.equal(textOf(timeEl).includes('/'), false)
+
+      // Ползунок громкости работает в диапазоне 0..1
+      const volSlider = findAll(
+        panel.tree,
+        (n) => n.type === 'input' && n.props?.['aria-label'] === 'Громкость видео',
+      )[0]
+      assert.ok(volSlider)
+      assert.equal(volSlider.props.value, 1)
+      volSlider.props.onChange({ target: { value: '0.4' } })
+      await panel.flush()
+      const updatedVolSlider = findAll(
+        panel.tree,
+        (n) => n.type === 'input' && n.props?.['aria-label'] === 'Громкость видео',
+      )[0]
+      assert.equal(updatedVolSlider.props.value, 0.4)
+
+      const fsBtn = findAll(
+        panel.tree,
+        (n) => n.type === 'button' && String(n.props?.className || '').includes('chat-video-fullscreen-btn'),
+      )[0]
+      assert.ok(fsBtn)
+      fsBtn.props.onClick({ stopPropagation() {} })
+      await panel.flush()
+
+      const dialog = findAll(panel.tree, (n) => n.props?.role === 'dialog')[0]
+      assert.ok(dialog)
+      assert.ok(textOf(dialog).includes('clip.mp4'))
+      const lbVideo = findAll(dialog, (n) => n.type === 'video')[0]
+      assert.ok(lbVideo)
+      // В Lightbox используется тот же кастомный плеер без нативного controls
+      assert.equal(Boolean(lbVideo.props.controls), false)
+      const lbVolSlider = findAll(
+        dialog,
+        (n) => n.type === 'input' && n.props?.['aria-label'] === 'Громкость видео',
+      )[0]
+      assert.ok(lbVolSlider)
+      assert.equal(lbVolSlider.props.value, 0.4)
+      const dlLink = findAll(dialog, (n) => n.type === 'a' && n.props?.download === 'clip.mp4')[0]
+      assert.ok(dlLink)
+
+      // Кнопка сворачивания закрывает Lightbox
+      const collapseBtn = findAll(
+        dialog,
+        (n) => n.type === 'button' && n.props?.['aria-label'] === 'Свернуть видео',
+      )[0]
+      assert.ok(collapseBtn)
+      collapseBtn.props.onClick({ stopPropagation() {} })
+      await panel.flush()
+      assert.equal(findAll(panel.tree, (n) => n.props?.role === 'dialog').length, 0)
+    } finally {
+      panel.unmount()
+    }
+  })
+
+  it('показывает ПКМ-меню со скачиванием и удалением (только для своего сообщения) и поддерживает ресайз панели', async () => {
+    const deleted = []
+    const messages = [
+      {
+        id: 'own-1',
+        peer_id: 'peer_self_1234',
+        sender_name: 'Алиса',
+        text: 'Моё фото',
+        created_at: '2026-12-24T12:00:00Z',
+        attachments: [
+          {
+            id: 'own-img',
+            filename: 'mine.png',
+            content_type: 'image/png',
+            size_bytes: 1024,
+            download_url: '/api/rooms/r1/files/own-img',
+          },
+        ],
+      },
+      {
+        id: 'other-1',
+        peer_id: 'peer_other_5678',
+        sender_name: 'Боб',
+        text: 'Чужое фото',
+        created_at: '2026-12-24T12:01:00Z',
+        attachments: [
+          {
+            id: 'other-img',
+            filename: 'theirs.png',
+            content_type: 'image/png',
+            size_bytes: 2048,
+            download_url: '/api/rooms/r1/files/other-img',
+          },
+        ],
+      },
+    ]
+
+    const panel = harness.mount(() =>
+      ChatPanel({
+        messages,
+        myPeerId: 'peer_self_1234',
+        onDeleteMessage: async (id) => {
+          deleted.push(id)
+          return true
+        },
+      }),
+    )
+
+    try {
+      // ПКМ по своему изображению: есть «Скачать» и «Удалить сообщение»
+      const mediaBlocks = findAll(
+        panel.tree,
+        (n) => String(n.props?.className || '').includes('chat-attachment-media'),
+      )
+      assert.equal(mediaBlocks.length, 2)
+      mediaBlocks[0].props.onContextMenu({
+        clientX: 100,
+        clientY: 120,
+        preventDefault() {},
+        stopPropagation() {},
+      })
+      await panel.flush()
+
+      let menu = findAll(panel.tree, (n) => n.props?.role === 'menu')[0]
+      assert.ok(menu)
+      const ownDownload = findAll(menu, (n) => n.type === 'a' && n.props?.download === 'mine.png')[0]
+      assert.ok(ownDownload)
+      const deleteBtn = findAll(
+        menu,
+        (n) => n.type === 'button' && textOf(n).includes('Удалить сообщение'),
+      )[0]
+      assert.ok(deleteBtn)
+      deleteBtn.props.onClick()
+      await panel.flush()
+      assert.deepEqual(deleted, ['own-1'])
+      assert.equal(findAll(panel.tree, (n) => n.props?.role === 'menu').length, 0)
+
+      // ПКМ по чужому изображению: есть «Скачать», НЕТ «Удалить сообщение»
+      findAll(
+        panel.tree,
+        (n) => String(n.props?.className || '').includes('chat-attachment-media'),
+      )[1].props.onContextMenu({
+        clientX: 100,
+        clientY: 200,
+        preventDefault() {},
+        stopPropagation() {},
+      })
+      await panel.flush()
+
+      menu = findAll(panel.tree, (n) => n.props?.role === 'menu')[0]
+      assert.ok(menu)
+      assert.ok(findAll(menu, (n) => n.type === 'a' && n.props?.download === 'theirs.png')[0])
+      assert.equal(
+        findAll(menu, (n) => n.type === 'button' && textOf(n).includes('Удалить сообщение')).length,
+        0,
+      )
+
+      // Ресайз панели чата через клавиатуру и сброс двойным кликом
+      const handle = findAll(panel.tree, (n) => n.props?.role === 'separator')[0]
+      assert.ok(handle)
+      assert.equal(handle.props['aria-valuenow'], 360)
+
+      handle.props.onKeyDown({ key: 'ArrowLeft', preventDefault() {} })
+      await panel.flush()
+      const widened = findAll(panel.tree, (n) => n.props?.role === 'separator')[0]
+      assert.equal(widened.props['aria-valuenow'], 384)
+      const drawer = findAll(panel.tree, (n) => n.type === 'aside')[0]
+      assert.equal(drawer.props.style['--chat-width'], '384px')
+
+      widened.props.onKeyDown({ key: 'End', preventDefault() {} })
+      await panel.flush()
+      assert.equal(findAll(panel.tree, (n) => n.props?.role === 'separator')[0].props['aria-valuenow'], 300)
+
+      findAll(panel.tree, (n) => n.props?.role === 'separator')[0].props.onDoubleClick()
+      await panel.flush()
+      assert.equal(findAll(panel.tree, (n) => n.props?.role === 'separator')[0].props['aria-valuenow'], 360)
     } finally {
       panel.unmount()
     }
