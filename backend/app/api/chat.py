@@ -5,9 +5,9 @@ import uuid
 from email.parser import BytesParser
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -23,7 +23,7 @@ from app.schemas.chat import (
     chat_file_to_read,
     chat_message_to_read,
 )
-from app.services.media_notify import notify_chat_message
+from app.services.media_notify import notify_chat_message, notify_chat_message_deleted
 from app.services.s3 import S3Error, get_s3_client
 
 logger = logging.getLogger(__name__)
@@ -292,6 +292,61 @@ async def create_room_message(
 
     await notify_chat_message(room_id, response_payload.model_dump(mode="json"))
     return response_payload
+
+
+@router.delete("/{room_id}/messages/{message_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_room_message(
+    room_id: str,
+    message_id: str,
+    peer_id: str = Query(...),
+    session: AsyncSession = Depends(get_session),
+):
+    if not PEER_ID_RE.fullmatch(peer_id):
+        raise HTTPException(status_code=422, detail="Invalid peer_id")
+
+    locked_room = (
+        await session.execute(select(Room).where(Room.id == room_id).with_for_update())
+    ).scalar_one_or_none()
+    if locked_room is None:
+        raise HTTPException(status_code=404, detail="Room not found")
+    if not locked_room.is_active:
+        raise HTTPException(status_code=410, detail="Room is closed")
+
+    message = (
+        await session.execute(
+            select(ChatMessage)
+            .options(selectinload(ChatMessage.attachments))
+            .where(ChatMessage.id == message_id, ChatMessage.room_id == room_id)
+        )
+    ).scalar_one_or_none()
+    if message is None:
+        raise HTTPException(status_code=404, detail="Message not found")
+    if message.peer_id != peer_id:
+        raise HTTPException(status_code=403, detail="Forbidden")
+
+    s3_keys = [att.s3_key for att in message.attachments if att.s3_key]
+    if s3_keys:
+        s3 = get_s3_client()
+        try:
+            await s3.delete_objects(s3_keys)
+        except S3Error as exc:
+            await session.rollback()
+            logger.warning(
+                "S3 delete failed for room=%s message=%s: %s",
+                room_id,
+                message_id,
+                exc,
+            )
+            raise HTTPException(
+                status_code=503,
+                detail="Failed to delete message files from storage",
+            ) from exc
+
+    await session.execute(delete(ChatFile).where(ChatFile.message_id == message_id))
+    await session.execute(delete(ChatMessage).where(ChatMessage.id == message_id))
+    await session.commit()
+
+    await notify_chat_message_deleted(room_id, message_id)
 
 
 @router.get("/{room_id}/files/{file_id}")
