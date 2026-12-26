@@ -416,12 +416,12 @@ export default function PreJoinScreen({ roomId, initialMedia = null, onJoin }) {
             <h2>Вход во встречу</h2>
             <button
               type="button"
-              className="room-id-pill"
+              className={`room-id-pill${copied ? ' is-copied' : ''}`}
               onClick={handleCopyRoomId}
-              title="Скопировать ссылку"
+              title="Скопировать ссылку на встречу"
             >
-              <span>Комната {roomId.slice(0, 8)}…</span>
               {copied ? <CheckIcon size={14} className="copied-icon" /> : <CopyIcon size={14} />}
+              <span>{copied ? 'Ссылка скопирована' : roomId.slice(0, 8)}</span>
             </button>
           </div>
 

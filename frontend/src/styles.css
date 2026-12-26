@@ -348,83 +348,90 @@ label {
   display: flex;
   justify-content: flex-end;
   padding: 16px 24px;
-  max-width: 900px;
+  max-width: 1080px;
   margin: 0 auto;
   width: 100%;
 }
 
 .home {
-  max-width: 860px;
-  margin: 0 auto;
-  padding: 32px 24px 64px;
+  max-width: 560px;
+  margin: auto;
+  padding: 24px 24px 56px;
   width: 100%;
 }
 
 .home-hero {
-  margin-bottom: 36px;
+  margin-bottom: 28px;
 }
 
 .home-brand {
   display: flex;
   align-items: center;
-  gap: 18px;
+  gap: 16px;
   margin-bottom: 8px;
 }
 
 .home-hero h1 {
   font-family: var(--font-mono);
-  font-size: 52px;
+  font-size: 42px;
   font-weight: 400;
+  line-height: 1.08;
   letter-spacing: -0.02em;
   margin: 0;
   color: var(--text);
 }
 
 .home-subtitle {
-  font-size: 18px;
+  font-size: 16px;
   color: var(--text-muted);
   margin: 0;
 }
 
-.home-cards {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 20px;
-}
-
-.card {
+.home-panel {
   background: var(--surface);
-  border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   padding: 24px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  box-shadow: var(--card-shadow);
+  gap: 18px;
 }
 
-.card h2 {
-  font-size: 20px;
-  font-weight: 600;
-  margin: 0;
+.home-primary-action {
+  display: flex;
+  flex-direction: column;
 }
 
-.card p {
-  font-size: 14px;
-  color: var(--text-muted);
-  margin: 0;
-  line-height: 1.5;
-}
-
-.card button.primary {
-  margin-top: auto;
+.home-create-btn {
   width: 100%;
+  padding: 13px 20px;
+  font-size: 15px;
+  font-weight: 500;
+}
+
+.home-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.home-divider::before,
+.home-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+.home-join-section {
+  display: flex;
+  flex-direction: column;
 }
 
 .join-row {
   display: flex;
   gap: 8px;
-  margin-top: auto;
 }
 
 .join-row input {
@@ -435,17 +442,19 @@ label {
 
 .btn-join {
   background: var(--surface-raised);
-  border: 1px solid var(--border);
   border-radius: var(--radius-md);
+  height: 40px;
   padding: 0 18px;
+  white-space: nowrap;
+  flex-shrink: 0;
   font-size: 14px;
   font-weight: 500;
   color: var(--text);
 }
 
 .btn-join:hover:not(:disabled) {
-  border-color: var(--accent);
-  color: var(--accent);
+  background: var(--surface-hover);
+  color: var(--text);
 }
 
 .error-banner {
@@ -496,6 +505,7 @@ label {
 .prejoin-card-container {
   display: grid;
   grid-template-columns: 1fr 380px;
+  align-items: center;
   gap: 24px;
   max-width: 1080px;
   margin: auto;
@@ -515,7 +525,6 @@ label {
   background: var(--video-bg);
   border-radius: var(--radius-lg);
   overflow: hidden;
-  border: 1px solid var(--border);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -540,6 +549,7 @@ label {
   align-items: center;
   justify-content: center;
   gap: 12px;
+  padding: 16px 16px 72px;
   background: var(--tile-bg);
 }
 
@@ -547,9 +557,8 @@ label {
   width: 76px;
   height: 76px;
   border-radius: 50%;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  color: var(--text-muted);
+  background: var(--surface-raised);
+  color: var(--text);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -559,20 +568,19 @@ label {
 
 .fallback-text {
   font-size: 14px;
-  color: var(--text-dim);
+  color: var(--text-muted);
 }
 
 .btn-retry {
   padding: 6px 14px;
   border-radius: var(--radius-sm);
   background: var(--surface);
-  border: 1px solid var(--border);
   color: var(--text);
   font-size: 13px;
 }
 
 .btn-retry:hover {
-  border-color: var(--accent);
+  background: var(--surface-hover);
 }
 
 .preview-quick-controls {
@@ -586,7 +594,6 @@ label {
   border-radius: var(--radius-pill);
   background: var(--dock-bg);
   backdrop-filter: blur(12px);
-  border: 1px solid var(--dock-border);
   box-shadow: var(--dock-shadow);
   z-index: 5;
 }
@@ -600,40 +607,35 @@ label {
   justify-content: center;
   color: var(--text);
   background: var(--surface-raised);
-  border: 1px solid var(--border);
 }
 
 .quick-ctl-btn.active:hover {
-  border-color: var(--border-hover);
   background: var(--surface-hover);
 }
 
 .quick-ctl-btn.muted {
   background: var(--danger);
-  border-color: var(--danger);
   color: #ffffff;
 }
 
 .quick-ctl-btn.muted:hover {
   background: var(--danger-hover);
-  border-color: var(--danger-hover);
 }
 
 .prejoin-form-panel {
   background: var(--surface);
-  border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   padding: 24px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  box-shadow: var(--card-shadow);
+  gap: 14px;
 }
 
 .form-panel-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
 }
 
 .form-panel-header h2 {
@@ -646,18 +648,23 @@ label {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 8px;
+  padding: 5px 9px;
   border-radius: var(--radius-sm);
   background: var(--surface-raised);
-  border: 1px solid var(--border);
   color: var(--text-muted);
   font-family: var(--font-mono);
   font-size: 11px;
+  transition: background-color 0.15s ease, color 0.15s ease;
 }
 
 .room-id-pill:hover {
+  background: var(--surface-hover);
   color: var(--text);
-  border-color: var(--border-hover);
+}
+
+.room-id-pill.is-copied {
+  background: var(--success-subtle);
+  color: var(--success);
 }
 
 .copied-icon {
@@ -3179,21 +3186,48 @@ label {
     font-size: 16px;
   }
 
-  .home-cards {
-    grid-template-columns: 1fr;
-  }
-
   .home-brand {
-    gap: 14px;
+    gap: 12px;
   }
 
   .home-hero h1 {
-    font-size: 40px;
+    font-size: 34px;
   }
 
   .prejoin-card-container {
     grid-template-columns: 1fr;
     padding: 0 16px 24px;
+  }
+
+  .preview-fallback {
+    gap: 6px;
+    padding: 12px 12px 62px;
+  }
+
+  .fallback-avatar {
+    width: 48px;
+    height: 48px;
+    font-size: 20px;
+  }
+
+  .fallback-text {
+    font-size: 13px;
+  }
+
+  .btn-retry {
+    padding: 4px 12px;
+    font-size: 12px;
+  }
+
+  .preview-quick-controls {
+    bottom: 10px;
+    gap: 8px;
+    padding: 4px 8px;
+  }
+
+  .quick-ctl-btn {
+    width: 38px;
+    height: 38px;
   }
 
   /* Шапка звонка */

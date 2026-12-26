@@ -40,28 +40,29 @@ export default function HomePage() {
       <main className="home">
         <div className="home-hero">
           <div className="home-brand">
-            <CatLogo size={76} interactive />
+            <CatLogo size={68} interactive />
             <h1>PettyConf</h1>
           </div>
           <p className="home-subtitle">Открытые видеовстречи</p>
         </div>
 
-        <div className="home-cards">
-          <section className="card">
-            <h2>Новая встреча</h2>
-            <p>Создайте комнату и отправьте ссылку участникам</p>
+        <section className="home-panel">
+          <div className="home-primary-action">
             <button
-              className="primary"
+              type="button"
+              className="primary home-create-btn"
               onClick={createMeeting}
               disabled={creating}
             >
               {creating ? 'Создаём…' : 'Создать встречу'}
             </button>
-          </section>
+          </div>
 
-          <section className="card">
-            <h2>Присоединиться</h2>
-            <p>Вставьте ссылку на встречу или id комнаты</p>
+          <div className="home-divider">
+            <span>или войти по ссылке</span>
+          </div>
+
+          <div className="home-join-section">
             <div className="join-row">
               <input
                 value={joinValue}
@@ -71,6 +72,7 @@ export default function HomePage() {
                 aria-label="Ссылка или ID комнаты"
               />
               <button
+                type="button"
                 className="btn-join"
                 onClick={joinMeeting}
                 disabled={!joinValue.trim()}
@@ -78,8 +80,8 @@ export default function HomePage() {
                 Войти
               </button>
             </div>
-          </section>
-        </div>
+          </div>
+        </section>
 
         {error && <div className="error-banner">{error}</div>}
       </main>
