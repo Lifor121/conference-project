@@ -8,6 +8,7 @@ import {
   VideoOffIcon,
   CopyIcon,
   CheckIcon,
+  ChevronLeftIcon,
 } from './icons.jsx'
 import {
   getSavedDeepFilterEnabled,
@@ -66,7 +67,7 @@ function isTrackLive(track) {
   return Boolean(track && track.readyState !== 'ended')
 }
 
-export default function PreJoinScreen({ roomId, initialMedia = null, onJoin }) {
+export default function PreJoinScreen({ roomId, initialMedia = null, onJoin, onGoHome = null }) {
   const videoRef = useRef(null)
   const streamRef = useRef(null)
   const handedOffRef = useRef(false)
@@ -393,12 +394,32 @@ export default function PreJoinScreen({ roomId, initialMedia = null, onJoin }) {
     })
   }
 
+  function handleGoHome() {
+    if (onGoHome) {
+      onGoHome()
+      return
+    }
+    window.location?.assign?.('/')
+  }
+
   return (
     <div className="prejoin-layout">
       <header className="prejoin-topbar">
-        <div className="prejoin-brand">
-          <CatLogo size={32} interactive={false} />
-          <span>PettyConf</span>
+        <div className="prejoin-topbar-left">
+          <button
+            type="button"
+            className="prejoin-home-btn"
+            onClick={handleGoHome}
+            title="Вернуться на главную"
+          >
+            <ChevronLeftIcon size={16} />
+            <span>На главную</span>
+          </button>
+          <span className="prejoin-topbar-sep" aria-hidden="true" />
+          <div className="prejoin-brand">
+            <CatLogo size={28} interactive={false} />
+            <span>PettyConf</span>
+          </div>
         </div>
         <ThemeToggle />
       </header>

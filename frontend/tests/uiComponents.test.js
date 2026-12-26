@@ -895,4 +895,41 @@ describe('UI components (M7 #1–#4)', () => {
     assert.equal(storage.get('pettyconf:chatOpen'), 'false')
     mRoom.unmount()
   })
+
+  it('PreJoinScreen renders На главную button and calls onGoHome', async () => {
+    let goHomeCalls = 0
+    const storage = new Map([
+      ['pettyconf:micEnabled', 'false'],
+      ['pettyconf:cameraEnabled', 'false'],
+    ])
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: {
+        getItem: (k) => storage.get(k) ?? null,
+        setItem: (k, v) => storage.set(k, String(v)),
+      },
+      configurable: true,
+    })
+    Object.defineProperty(globalThis, 'navigator', {
+      value: {
+        mediaDevices: {
+          enumerateDevices: async () => [],
+        },
+      },
+      configurable: true,
+    })
+
+    const m = harness.mount(() => PreJoinScreen({
+      roomId: 'room-home',
+      onJoin: () => {},
+      onGoHome: () => { goHomeCalls += 1 },
+    }))
+    await m.flush()
+
+    const homeBtn = findAll(m.tree, (n) => n.type === 'button' && String(n.props?.className || '').includes('prejoin-home-btn'))[0]
+    assert.ok(homeBtn)
+    assert.ok(textOf(homeBtn).includes('На главную'))
+    homeBtn.props.onClick()
+    assert.equal(goHomeCalls, 1)
+    m.unmount()
+  })
 })

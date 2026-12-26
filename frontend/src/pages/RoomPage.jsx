@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import { useParams } from 'react-router-dom'
+import { useNavigate, useParams } from 'react-router-dom'
 import PreJoinScreen from '../components/PreJoinScreen.jsx'
 import RoomView from '../components/RoomView.jsx'
 
 export default function RoomPage() {
   const { roomId } = useParams()
+  const navigate = useNavigate()
   const [session, setSession] = useState(null)
   const [preJoinMedia, setPreJoinMedia] = useState(null)
   const sessionRef = useRef(null)
@@ -34,7 +35,14 @@ export default function RoomPage() {
   }
 
   if (!session) {
-    return <PreJoinScreen roomId={roomId} initialMedia={preJoinMedia} onJoin={handleJoin} />
+    return (
+      <PreJoinScreen
+        roomId={roomId}
+        initialMedia={preJoinMedia}
+        onJoin={handleJoin}
+        onGoHome={() => navigate('/')}
+      />
+    )
   }
 
   return <RoomView session={session} onLeave={handleLeave} />
